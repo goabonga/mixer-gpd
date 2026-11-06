@@ -1,5 +1,9 @@
 # mixer-gpd
 
+[![ci](https://github.com/goabonga/mixer-gpd/actions/workflows/ci.yml/badge.svg)](https://github.com/goabonga/mixer-gpd/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/goabonga/mixer-gpd)](https://github.com/goabonga/mixer-gpd/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 `mixer`: audio mixer of the GPD Pocket.
 
 ## Build
@@ -29,3 +33,11 @@ make format-check   # clang-format
 make lint           # clang-tidy
 make format         # apply clang-format
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)
