@@ -65,7 +65,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
@@ -77,6 +77,7 @@ test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_
 	$(BUILD)/test_mixer
 	$(BUILD)/test_state
 	$(BUILD)/test_meter
+	$(BUILD)/test_bluetooth
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_cli.py
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_ui.py
 	$(BUILD)/test_routing
@@ -142,6 +143,10 @@ $(BUILD)/test_meter: tests/test_meter.c src/meter.c include/mixer_gpd/*.h | $(BU
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -Wl,--wrap=snd_pcm_start,--wrap=snd_pcm_readi -o $@ \
 		tests/test_meter.c src/meter.c $(ALSA_LIBS) -lm -pthread
+
+$(BUILD)/test_bluetooth: tests/test_bluetooth.c src/bluetooth.c include/mixer_gpd/bluetooth.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_bluetooth.c src/bluetooth.c
 
 $(BUILD)/test_routing: tests/test_routing.c routing/99-mixer.conf | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \

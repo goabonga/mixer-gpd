@@ -1,0 +1,441 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+#include "check.h"
+#include "mixer_gpd/bluetooth.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#define A1 "01020304050601"
+#define A2 "aabbccddeeff01"
+
+/* A fake bluetooth-daemon: one client at a time, the commands it received. */
+typedef struct {
+	int listener;
+	int client;
+	char path[108];
+	char received[1024];
+	size_t used;
+} fake;
+
+static char directory[] = "/tmp/mg_bt_XXXXXX";
+
+static void nap(long ms)
+{
+	struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+
+	nanosleep(&t, NULL);
+}
+
+static void fake_start(fake *f)
+{
+	struct sockaddr_un address = {.sun_family = AF_UNIX};
+
+	f->client = -1;
+	f->used = 0;
+	f->received[0] = '\0';
+	unlink(f->path);
+	memcpy(address.sun_path, f->path, strlen(f->path) + 1);
+	f->listener = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	if (f->listener < 0) {
+		perror("socket");
+		exit(1);
+	}
+	CHECK(bind(f->listener, (struct sockaddr *)&address, sizeof(address)) ==
+	      0);
+	CHECK(listen(f->listener, 4) == 0);
+}
+
+static void fake_stop(fake *f)
+{
+	if (f->client >= 0)
+		close(f->client);
+	if (f->listener >= 0)
+		close(f->listener);
+	f->client = f->listener = -1;
+	unlink(f->path);
+}
+
+/* Accepts the client waiting, if any. */
+static bool fake_accept(fake *f)
+{
+	int fd = accept4(f->listener, NULL, NULL, SOCK_NONBLOCK);
+
+	if (fd < 0)
+		return false;
+	if (f->client >= 0)
+		close(f->client);
+	f->client = fd;
+	return true;
+}
+
+static void fake_send(fake *f, const char *text)
+{
+	CHECK(write(f->client, text, strlen(text)) == (ssize_t)strlen(text));
+}
+
+/* Collects what the client sent. */
+static const char *fake_commands(fake *f)
+{
+	ssize_t n = read(f->client, f->received + f->used,
+			 sizeof(f->received) - f->used - 1);
+
+	if (n > 0)
+		f->used += (size_t)n;
+	f->received[f->used] = '\0';
+	return f->received;
+}
+
+/* The client polls a few times so that what was sent has arrived. */
+static void settle(mg_bt *bt, uint64_t *now)
+{
+	for (int i = 0; i < 5; i++) {
+		mg_bt_poll(bt, *now);
+		nap(2);
+	}
+}
+
+static fake server;
+
+static const char snapshot_two[] = "state\t0\t1\t0\t0\t0\t0\t0\n"
+				   "adapter\t00:11:22:33:44:55\tlaptop\n"
+				   "status\tready\n"
+				   "warning\t\n"
+				   "prompt\t\n"
+				   "device\t" A1 "\t5\t0\tHeadset\n"
+				   "device\tdeadbeef000001\t1\t-60\tKeyboard\n"
+				   "audio\t" A1 "\tstreaming\t40\tHeadset\n"
+				   "audio\t" A2 "\tready\t-1\tKitchen speaker\n"
+				   "future\tsomething\tnew\n"
+				   "end\n";
+
+static void test_default_path(void)
+{
+	char buffer[128];
+	char *saved = getenv("XDG_RUNTIME_DIR");
+	char *copy = saved ? strdup(saved) : NULL;
+
+	setenv("XDG_RUNTIME_DIR", "/run/user/1000", 1);
+	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == buffer);
+	CHECK(strcmp(buffer, "/run/user/1000/bluetooth.sock") == 0);
+	CHECK(mg_bt_default_path(buffer, 8) == NULL);
+	setenv("XDG_RUNTIME_DIR", "relative", 1);
+	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == NULL);
+	unsetenv("XDG_RUNTIME_DIR");
+	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == NULL);
+	if (copy)
+		setenv("XDG_RUNTIME_DIR", copy, 1);
+	free(copy);
+}
+
+static void test_absent(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	uint64_t now = 100;
+
+	CHECK(bt != NULL);
+	CHECK(!mg_bt_connected(bt));
+	CHECK(mg_bt_descriptor(bt) == -1);
+	CHECK(!mg_bt_poll(bt, now));
+	CHECK(mg_bt_count(bt) == 0);
+	CHECK(mg_bt_device_at(bt, 0) == NULL);
+	CHECK(mg_bt_volume(bt, A1, 50) == -ENOTCONN);
+	CHECK(mg_bt_connect_device(bt, A1) == -ENOTCONN);
+	CHECK(mg_bt_disconnect_device(bt, A1) == -ENOTCONN);
+	mg_bt_destroy(bt);
+	mg_bt_destroy(NULL);
+}
+
+static void test_no_path(void)
+{
+	char *saved = getenv("XDG_RUNTIME_DIR");
+	char *copy = saved ? strdup(saved) : NULL;
+	mg_bt *bt;
+
+	unsetenv("XDG_RUNTIME_DIR");
+	bt = mg_bt_create(NULL);
+	CHECK(bt != NULL);
+	CHECK(!mg_bt_poll(bt, 5000));
+	mg_bt_destroy(bt);
+	if (copy)
+		setenv("XDG_RUNTIME_DIR", copy, 1);
+	free(copy);
+}
+
+static void test_snapshot(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	const mg_bt_device *d;
+	uint64_t now = 0;
+
+	fake_start(&server);
+	CHECK(mg_bt_poll(bt, now));
+	CHECK(fake_accept(&server));
+	CHECK(mg_bt_connected(bt));
+	CHECK(mg_bt_descriptor(bt) >= 0);
+
+	fake_send(&server, snapshot_two);
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 2);
+	d = mg_bt_device_at(bt, 0);
+	CHECK(d && strcmp(d->addr, A1) == 0 && strcmp(d->name, "Headset") == 0);
+	CHECK(d && d->state == MG_BT_STREAMING && d->volume == 40);
+	d = mg_bt_device_at(bt, 1);
+	CHECK(d && strcmp(d->addr, A2) == 0 &&
+	      strcmp(d->name, "Kitchen speaker") == 0);
+	CHECK(d && d->state == MG_BT_READY && d->volume == -1);
+	CHECK(mg_bt_device_at(bt, 2) == NULL);
+	CHECK(mg_bt_find(bt, "AABBCCDDEEFF01") == mg_bt_device_at(bt, 1));
+	CHECK(mg_bt_find(bt, "00000000000000") == NULL);
+
+	/* A snapshot replaces the previous one. */
+	fake_send(&server, "state\t0\t1\t0\t0\t0\t0\t0\n"
+			   "audio\t" A2 "\tconnecting\t10\tKitchen speaker\n"
+			   "end\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+	d = mg_bt_device_at(bt, 0);
+	CHECK(d && strcmp(d->addr, A2) == 0 && d->state == MG_BT_CONNECTING &&
+	      d->volume == 10);
+
+	fake_send(&server, "state\t0\t1\t0\t0\t0\t0\t0\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 0);
+
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
+static void test_tolerance(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	char big[2000];
+	uint64_t now = 0;
+
+	fake_start(&server);
+	mg_bt_poll(bt, now);
+	CHECK(fake_accept(&server));
+
+	memset(big, 'x', sizeof(big) - 2);
+	big[sizeof(big) - 2] = '\n';
+	big[sizeof(big) - 1] = '\0';
+	fake_send(&server, "state\t0\n"
+			   "audio\t" A1 "\tbroken\t40\tBad state\n"
+			   "audio\tnothex\tready\t40\tBad address\n"
+			   "audio\t" A1 "\tready\t101\tBad volume\n"
+			   "audio\t" A1 "\tready\tloud\tNot a number\n"
+			   "audio\t" A1 "\tready\t40\n"
+			   "audio\n"
+			   "\n"
+			   "\t\t\t\n"
+			   "end\textra\n");
+	fake_send(&server, big);
+	fake_send(&server, "audio\t" A2 "\tready\t30\tGood\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+	CHECK(mg_bt_device_at(bt, 0) &&
+	      strcmp(mg_bt_device_at(bt, 0)->name, "Good") == 0);
+
+	/* A name longer than the field is cut, never overflowed. */
+	fake_send(&server, "state\t0\n");
+	fake_send(&server, "audio\t" A1 "\tready\t5\t");
+	fake_send(&server, "0123456789012345678901234567890123456789"
+			   "0123456789012345678901234567890123456789\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+	CHECK(mg_bt_device_at(bt, 0) &&
+	      strlen(mg_bt_device_at(bt, 0)->name) == MG_BT_NAME_MAX - 1);
+
+	/* A snapshot arriving a few bytes at a time. */
+	fake_send(&server, "sta");
+	settle(bt, &now);
+	fake_send(&server, "te\t0\naudio\t" A2 "\tre");
+	settle(bt, &now);
+	fake_send(&server, "ady\t77\tSlow\n");
+	settle(bt, &now);
+	/* Nothing is taken before "end". */
+	CHECK(mg_bt_device_at(bt, 0) && mg_bt_device_at(bt, 0)->volume == 5);
+	fake_send(&server, "end\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+	CHECK(mg_bt_device_at(bt, 0) &&
+	      strcmp(mg_bt_device_at(bt, 0)->name, "Slow") == 0 &&
+	      mg_bt_device_at(bt, 0)->volume == 77);
+
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
+static void test_limit(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	char text[1024] = "state\t0\n";
+	size_t used = strlen(text);
+	uint64_t now = 0;
+
+	fake_start(&server);
+	mg_bt_poll(bt, now);
+	CHECK(fake_accept(&server));
+	for (int i = 0; i < MG_BT_DEVICES_MAX + 3; i++) {
+		char line[96];
+
+		snprintf(line, sizeof(line),
+			 "audio\t01020304050%d00\tready\t%d\tD%d\n", i % 10, i,
+			 i);
+		used += (size_t)snprintf(text + used, sizeof(text) - used, "%s",
+					 line);
+	}
+	snprintf(text + used, sizeof(text) - used, "end\n");
+	fake_send(&server, text);
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == MG_BT_DEVICES_MAX);
+	CHECK(mg_bt_device_at(bt, MG_BT_DEVICES_MAX - 1) &&
+	      mg_bt_device_at(bt, MG_BT_DEVICES_MAX - 1)->volume ==
+		  MG_BT_DEVICES_MAX - 1);
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
+static void test_truncated(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	uint64_t now = 0;
+
+	fake_start(&server);
+	mg_bt_poll(bt, now);
+	CHECK(fake_accept(&server));
+	fake_send(&server, "state\t0\naudio\t" A1 "\tready\t40\tKept\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+
+	/* Cut before "end": the previous snapshot stays. */
+	fake_send(&server, "state\t0\naudio\t" A2 "\tready\t50\tLost\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+	CHECK(strcmp(mg_bt_device_at(bt, 0)->name, "Kept") == 0);
+
+	/* The daemon goes away in the middle of it: nothing is left. */
+	close(server.client);
+	server.client = -1;
+	now += 10;
+	settle(bt, &now);
+	CHECK(!mg_bt_connected(bt));
+	CHECK(mg_bt_count(bt) == 0);
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
+static void test_commands(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	uint64_t now = 0;
+
+	fake_start(&server);
+	mg_bt_poll(bt, now);
+	CHECK(fake_accept(&server));
+	CHECK(mg_bt_volume(bt, A1, 0) == 0);
+	CHECK(mg_bt_volume(bt, A2, 100) == 0);
+	CHECK(mg_bt_connect_device(bt, A1) == 0);
+	CHECK(mg_bt_disconnect_device(bt, A2) == 0);
+	nap(5);
+	CHECK(strcmp(fake_commands(&server), "volume " A1 " 0\n"
+					     "volume " A2 " 100\n"
+					     "connect " A1 "\n"
+					     "disconnect " A2 "\n") == 0);
+
+	/* Invalid requests send nothing. */
+	CHECK(mg_bt_volume(bt, A1, -1) == -EINVAL);
+	CHECK(mg_bt_volume(bt, A1, 101) == -EINVAL);
+	CHECK(mg_bt_volume(bt, "short", 50) == -EINVAL);
+	CHECK(mg_bt_volume(bt, "zz020304050601", 50) == -EINVAL);
+	CHECK(mg_bt_volume(bt, A1 "00", 50) == -EINVAL);
+	CHECK(mg_bt_connect_device(bt, "") == -EINVAL);
+	CHECK(mg_bt_disconnect_device(bt, "01020304050601\n") == -EINVAL);
+	nap(5);
+	{
+		size_t before = server.used;
+
+		fake_commands(&server);
+		CHECK(server.used == before);
+	}
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
+static void test_reconnect(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	uint64_t now = 1000;
+
+	/* Nothing listens: tried again every second, not at every call. */
+	CHECK(!mg_bt_poll(bt, now));
+	fake_start(&server);
+	now += MG_BT_RETRY_MS - 1;
+	CHECK(!mg_bt_poll(bt, now));
+	CHECK(!fake_accept(&server));
+	now += 1;
+	CHECK(mg_bt_poll(bt, now));
+	CHECK(fake_accept(&server));
+	fake_send(&server,
+		  "state\t0\naudio\t" A1 "\tready\t40\tHeadset\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+
+	/* The daemon disappears: the devices go with it. */
+	fake_stop(&server);
+	now += 10;
+	settle(bt, &now);
+	CHECK(!mg_bt_connected(bt));
+	CHECK(mg_bt_count(bt) == 0);
+	CHECK(mg_bt_volume(bt, A1, 10) == -ENOTCONN);
+
+	/* And it comes back. */
+	fake_start(&server);
+	now += MG_BT_RETRY_MS / 2;
+	CHECK(!mg_bt_poll(bt, now));
+	now += MG_BT_RETRY_MS;
+	CHECK(mg_bt_poll(bt, now));
+	CHECK(fake_accept(&server));
+	fake_send(&server,
+		  "state\t0\naudio\t" A2 "\tstreaming\t90\tBack\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_count(bt) == 1);
+	CHECK(strcmp(mg_bt_device_at(bt, 0)->name, "Back") == 0);
+	CHECK(mg_bt_volume(bt, A2, 20) == 0);
+	nap(5);
+	CHECK(strcmp(fake_commands(&server), "volume " A2 " 20\n") == 0);
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
+int main(void)
+{
+	if (!mkdtemp(directory)) {
+		perror("mkdtemp");
+		return 1;
+	}
+	snprintf(server.path, sizeof(server.path), "%s/bluetooth.sock",
+		 directory);
+	server.listener = server.client = -1;
+
+	test_default_path();
+	test_absent();
+	test_no_path();
+	test_snapshot();
+	test_tolerance();
+	test_limit();
+	test_truncated();
+	test_commands();
+	test_reconnect();
+
+	rmdir(directory);
+	return check_finish(
+	    "bluetooth client: snapshots, tolerance, commands, reconnection");
+}
