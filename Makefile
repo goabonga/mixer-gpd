@@ -13,10 +13,11 @@ SANITIZE ?= address,undefined
 SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all)
 SOURCES := $(wildcard src/*.c include/mixer_gpd/*.h tests/*.c)
 BUILD   := build
+PLUGIN  := libasound_module_pcm_mixer.so
 
 .PHONY: all help test format format-check lint clean install
 
-all: $(BUILD)/mixer $(BUILD)/mixer-daemon ## Build everything (default target).
+all: $(BUILD)/mixer $(BUILD)/mixer-daemon $(BUILD)/$(PLUGIN) ## Build everything (default target).
 
 $(BUILD)/mixer: src/main.c include/mixer_gpd/version.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ src/main.c
@@ -24,22 +25,30 @@ $(BUILD)/mixer: src/main.c include/mixer_gpd/version.h | $(BUILD)
 ALSA_CFLAGS := $(shell $(PKG_CONFIG) --cflags alsa)
 ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
 
+PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
+ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
+
 DAEMON_SOURCES := src/daemon.c src/server.c src/proto.c src/ring.c src/engine.c
 
 $(BUILD)/mixer-daemon: $(DAEMON_SOURCES) include/mixer_gpd/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -o $@ \
 		$(DAEMON_SOURCES) $(ALSA_LIBS) -lm
 
+$(BUILD)/$(PLUGIN): $(PLUGIN_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -fPIC -DPIC -shared \
+		-o $@ $(PLUGIN_SOURCES) $(ALSA_LIBS) -pthread
+
 $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
 	$(BUILD)/test_server
 	MIXER_DAEMON_BIN=$(BUILD)/mixer-daemon $(BUILD)/test_daemon
+	$(BUILD)/test_plugin $(abspath $(BUILD)/$(PLUGIN))
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -73,9 +82,14 @@ $(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c include/mixer_g
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_daemon.c src/proto.c src/ring.c
 
+$(BUILD)/test_plugin: tests/test_plugin.c $(SERVER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_plugin.c $(SERVER_SOURCES) $(ALSA_LIBS) -lm -pthread
+
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
 	install -Dm755 $(BUILD)/mixer-daemon $(DESTDIR)$(PREFIX)/bin/mixer-daemon
+	install -Dm755 $(BUILD)/$(PLUGIN) $(DESTDIR)$(ALSA_PLUGIN_DIR)/$(PLUGIN)
 
 clean: ## Remove the build directory.
 	rm -rf $(BUILD)
@@ -92,5 +106,6 @@ help: ## Show the targets and the build options.
 		'LDFLAGS' 'Linker flags.' \
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
+		'ALSA_PLUGIN_DIR' 'Directory of the ALSA plugin (default: PREFIX/lib/alsa-lib).' \
 		'DESTDIR' 'Installation staging directory.' \
 		'SANITIZE' 'Test sanitizers (default: address,undefined; empty disables them).'
