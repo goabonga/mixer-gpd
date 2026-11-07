@@ -42,12 +42,16 @@ uint64_t mg_bt_now(void)
 
 const char *mg_bt_default_path(char *buffer, size_t size)
 {
+	const char *override = getenv("MIXER_BLUETOOTH_SOCKET");
 	const char *dir = getenv("XDG_RUNTIME_DIR");
 	int n;
 
-	if (!dir || dir[0] != '/')
+	if (override && *override)
+		n = snprintf(buffer, size, "%s", override);
+	else if (dir && dir[0] == '/')
+		n = snprintf(buffer, size, "%s/bluetooth.sock", dir);
+	else
 		return NULL;
-	n = snprintf(buffer, size, "%s/bluetooth.sock", dir);
 	if (n < 0 || (size_t)n >= size ||
 	    (size_t)n >= sizeof(((struct sockaddr_un *)0)->sun_path))
 		return NULL;

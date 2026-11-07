@@ -121,7 +121,10 @@ static void test_default_path(void)
 	char buffer[128];
 	char *saved = getenv("XDG_RUNTIME_DIR");
 	char *copy = saved ? strdup(saved) : NULL;
+	char *saved_socket = getenv("MIXER_BLUETOOTH_SOCKET");
+	char *copy_socket = saved_socket ? strdup(saved_socket) : NULL;
 
+	unsetenv("MIXER_BLUETOOTH_SOCKET");
 	setenv("XDG_RUNTIME_DIR", "/run/user/1000", 1);
 	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == buffer);
 	CHECK(strcmp(buffer, "/run/user/1000/bluetooth.sock") == 0);
@@ -130,8 +133,28 @@ static void test_default_path(void)
 	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == NULL);
 	unsetenv("XDG_RUNTIME_DIR");
 	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == NULL);
+
+	/* MIXER_BLUETOOTH_SOCKET wins, and works without a runtime directory.
+	 */
+	setenv("MIXER_BLUETOOTH_SOCKET", "/tmp/other.sock", 1);
+	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == buffer);
+	CHECK(strcmp(buffer, "/tmp/other.sock") == 0);
+	setenv("XDG_RUNTIME_DIR", "/run/user/1000", 1);
+	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == buffer);
+	CHECK(strcmp(buffer, "/tmp/other.sock") == 0);
+	CHECK(mg_bt_default_path(buffer, 8) == NULL);
+	setenv("MIXER_BLUETOOTH_SOCKET", "", 1); /* empty: ignored */
+	CHECK(mg_bt_default_path(buffer, sizeof(buffer)) == buffer);
+	CHECK(strcmp(buffer, "/run/user/1000/bluetooth.sock") == 0);
+
+	unsetenv("MIXER_BLUETOOTH_SOCKET");
+	if (copy_socket)
+		setenv("MIXER_BLUETOOTH_SOCKET", copy_socket, 1);
+	free(copy_socket);
 	if (copy)
 		setenv("XDG_RUNTIME_DIR", copy, 1);
+	else
+		unsetenv("XDG_RUNTIME_DIR");
 	free(copy);
 }
 
@@ -160,6 +183,7 @@ static void test_no_path(void)
 	mg_bt *bt;
 
 	unsetenv("XDG_RUNTIME_DIR");
+	unsetenv("MIXER_BLUETOOTH_SOCKET");
 	bt = mg_bt_create(NULL);
 	CHECK(bt != NULL);
 	CHECK(!mg_bt_poll(bt, 5000));

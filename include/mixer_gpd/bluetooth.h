@@ -42,7 +42,10 @@ typedef struct mg_bt mg_bt;
 /* Milliseconds of a monotonic clock, what mg_bt_poll expects. */
 uint64_t mg_bt_now(void);
 
-/* $XDG_RUNTIME_DIR/bluetooth.sock, or NULL without such a directory. */
+/*
+ * $MIXER_BLUETOOTH_SOCKET when it is set, else $XDG_RUNTIME_DIR/bluetooth.sock;
+ * NULL when neither gives a usable path.
+ */
 const char *mg_bt_default_path(char *buffer, size_t size);
 
 /* path NULL is the default socket. Does not connect. */
