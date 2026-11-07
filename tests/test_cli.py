@@ -2,8 +2,11 @@
 # Copyright (c) 2026 Chris <goabonga@pm.me>
 """Command line of the mixer on the demo card: --list, --get, --set, --audio-info."""
 import os
+import socket
 import subprocess
 import tempfile
+import threading
+import time
 
 MIXER = os.environ.get('MIXER_BIN', './build/mixer')
 
@@ -49,6 +52,119 @@ def test_set():
     missing = run('--demo', '--set', 'Nope', 'toggle')
     assert missing.returncode == 1 and 'No control named Nope' in missing.stderr
     assert run('--demo', '--set', 'Speaker').returncode == 2  # no action
+
+
+class FakeBluetooth:
+    """A bluetooth-daemon: sends one snapshot to each client and records its commands."""
+
+    def __init__(self, directory, snapshot):
+        self.path = os.path.join(directory, 'bluetooth.sock')
+        self.snapshot = snapshot.encode()
+        self.commands = []
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(self.path)
+        self.listener.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            client.sendall(self.snapshot)
+            pending = b''
+            while True:
+                data = client.recv(4096)
+                if not data:
+                    break
+                pending += data
+                while b'\n' in pending:
+                    line, pending = pending.split(b'\n', 1)
+                    self.commands.append(line.decode())
+            client.close()
+
+    def wait_for(self, count):
+        deadline = time.monotonic() + 3
+        while len(self.commands) < count and time.monotonic() < deadline:
+            time.sleep(.01)
+        return self.commands
+
+    def close(self):
+        self.listener.close()
+
+
+SNAPSHOT = ('state\t0\t1\t0\t0\t0\t0\t0\n'
+            'adapter\t00:11:22:33:44:55\tlaptop\n'
+            'device\t01020304050601\t5\t0\tHeadset\n'
+            'audio\t01020304050601\tstreaming\t40\tHeadset\n'
+            'audio\taabbccddeeff01\tready\t70\tKitchen speaker\n'
+            'audio\t0a0b0c0d0e0f01\tconnecting\t-1\tNew speaker\n'
+            'audio\tbroken\n'
+            'future\tsomething\n'
+            'end\n')
+
+
+def with_daemon(action):
+    with tempfile.TemporaryDirectory() as directory:
+        daemon = FakeBluetooth(directory, SNAPSHOT)
+        try:
+            action(daemon, dict(os.environ, MIXER_BLUETOOTH_SOCKET=daemon.path))
+        finally:
+            daemon.close()
+
+
+def test_bluetooth_demo():
+    listed = run('--demo', '--list').stdout
+    assert 'output Bluetooth Demo Headset: volume=yes mute=yes' in listed, listed
+    assert 'output Bluetooth Demo Speaker: volume=yes mute=yes' in listed, listed
+    assert run('--demo', '--get', 'Bluetooth Demo Headset').stdout == '40 on\n'
+    assert run('--demo', '--get', 'Bluetooth').stdout == '40 on\n'  # the first device
+    assert run('--demo', '--set', 'Bluetooth Demo Speaker', '30%').stdout == '30 on\n'
+    assert run('--demo', '--set', 'Bluetooth', '5%-').stdout == '35 on\n'
+    assert run('--demo', '--set', 'Bluetooth', 'mute').stdout == '0 off\n'
+    assert run('--demo', '--set', 'Bluetooth', 'unmute').stdout == '40 on\n'
+
+
+def test_bluetooth_daemon():
+    def check(daemon, env):
+        listed = run('--demo', '--list', env=env).stdout
+        assert 'output Bluetooth Headset: volume=yes mute=yes' in listed, listed
+        assert 'output Bluetooth Kitchen speaker: volume=yes mute=yes' in listed, listed
+        assert 'Demo' not in listed, listed  # the demo devices are only for the demo without a daemon
+        assert 'Bluetooth badaddr' not in listed and 'broken' not in listed
+        assert run('--demo', '--get', 'Bluetooth', env=env).stdout == '40 on\n'
+        assert run('--demo', '--get', 'Bluetooth Kitchen speaker', env=env).stdout == '70 on\n'
+        result = run('--demo', '--set', 'Bluetooth Kitchen speaker', '10%-', env=env)
+        assert result.returncode == 0 and result.stdout == '60 on\n', result
+        result = run('--demo', '--set', 'Bluetooth', 'mute', env=env)
+        assert result.returncode == 0 and result.stdout == '0 off\n', result
+        assert daemon.wait_for(2) == ['volume aabbccddeeff01 60', 'volume 01020304050601 0'], daemon.commands
+
+    with_daemon(check)
+
+
+def test_bluetooth_unknown_volume():
+    def check(daemon, env):
+        assert run('--demo', '--get', 'Bluetooth New speaker', env=env).stdout == '- -\n'
+        result = run('--demo', '--set', 'Bluetooth New speaker', '30%', env=env)
+        assert result.returncode == 1 and result.stdout == '', result
+        assert 'Cannot change' in result.stderr, result
+        time.sleep(.1)
+        assert daemon.commands == [], daemon.commands
+
+    with_daemon(check)
+
+
+def test_bluetooth_absent():
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, MIXER_BLUETOOTH_SOCKET=os.path.join(directory, 'none.sock'))
+        started = time.monotonic()
+        listed = run('--demo', '--list', env=env).stdout
+        assert 'Bluetooth' not in listed and 'app mpg123-1' in listed, listed  # as before
+        missing = run('--demo', '--get', 'Bluetooth', env=env)
+        assert missing.returncode == 1 and 'No control named Bluetooth' in missing.stderr
+        assert time.monotonic() - started < 2, 'a missing daemon must not make the command wait'
 
 
 def test_arguments():

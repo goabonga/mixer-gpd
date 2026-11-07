@@ -40,9 +40,16 @@ static void usage(FILE *f)
 	      f);
 }
 
-/* Index of the control called name, copied to out; -1 after saying why. */
+/*
+ * Index of the control called name, copied to out; -1 after saying why. The
+ * name "Bluetooth" alone is the first Bluetooth device.
+ */
 static long find_control(mg_mixer *m, const char *name, mg_control *out)
 {
+	static const char prefix[] = "Bluetooth ";
+	bool alias = !strcmp(name, "Bluetooth");
+	long first = -1;
+
 	for (size_t i = 0; i < mg_count(m); i++) {
 		int r = mg_read(m, i, out);
 
@@ -52,7 +59,12 @@ static long find_control(mg_mixer *m, const char *name, mg_control *out)
 		}
 		if (!strcmp(out->name, name))
 			return (long)i;
+		if (alias && first < 0 &&
+		    !strncmp(out->name, prefix, sizeof(prefix) - 1))
+			first = (long)i;
 	}
+	if (first >= 0 && mg_read(m, (size_t)first, out) == 0)
+		return first;
 	fprintf(stderr, "No control named %s\n", name);
 	return -1;
 }
