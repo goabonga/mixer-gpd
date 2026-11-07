@@ -24,8 +24,9 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine ## Build and run the unit tests.
 	$(BUILD)/test_ring
+	$(BUILD)/test_engine
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -40,6 +41,10 @@ format-check: ## Fail when a source is not formatted.
 
 lint: ## Run clang-tidy on the sources.
 	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) -std=c17 -Iinclude
+
+$(BUILD)/test_engine: tests/test_engine.c src/engine.c include/mixer_gpd/engine.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_engine.c src/engine.c -lm
 
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
