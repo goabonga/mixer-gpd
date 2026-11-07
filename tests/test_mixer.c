@@ -4,13 +4,14 @@
 #include "check.h"
 #include "mixer_gpd/mixer.h"
 
+#include <errno.h>
 #include <string.h>
 
 static void test_outputs_and_inputs(mg_mixer *m)
 {
 	mg_control c;
 
-	CHECK(mg_count(m) == 16);
+	CHECK(mg_count(m) == 18);
 	CHECK(mg_read(m, 0, &c) == 0 && c.percent == 50 && !c.muted);
 	CHECK(mg_change(m, 0, 100, false) == 0);
 	CHECK(mg_read(m, 0, &c) == 0 && c.percent == 100);
@@ -24,7 +25,7 @@ static void test_outputs_and_inputs(mg_mixer *m)
 	/* controls without a volume or without a switch refuse the action */
 	CHECK(mg_change(m, 1, 5, false) < 0);
 	CHECK(mg_change(m, 3, 0, true) < 0);
-	CHECK(mg_read(m, 16, &c) < 0 && mg_change(m, 16, 5, false) < 0);
+	CHECK(mg_read(m, 18, &c) < 0 && mg_change(m, 18, 5, false) < 0);
 
 	CHECK(mg_read(m, 4, &c) == 0 && c.direction == MG_INPUT);
 	CHECK(mg_change(m, 4, 5, false) == 0);
@@ -35,7 +36,8 @@ static void test_outputs_and_inputs(mg_mixer *m)
 	CHECK(mg_read(m, 4, &c) == 0 && c.muted);
 }
 
-/* The players of the daemon come after the controls of the card. */
+/* The players of the daemon come after the controls of the card and the
+ * Bluetooth devices. */
 static void test_players(mg_mixer *m)
 {
 	mg_control c;
@@ -43,24 +45,74 @@ static void test_players(mg_mixer *m)
 	double peak = 0;
 	bool clipped = false;
 
-	CHECK(mg_read(m, 8, &c) == 0 && strcmp(c.name, "mpg123-1") == 0);
+	CHECK(mg_read(m, 10, &c) == 0 && strcmp(c.name, "mpg123-1") == 0);
 	CHECK(c.direction == MG_APP && c.percent == 100 && c.switch_available);
-	CHECK(mg_change(m, 8, -30, false) == 0);
-	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 70);
-	CHECK(mg_change(m, 8, 0, true) == 0);
-	CHECK(mg_read(m, 8, &c) == 0 && c.muted && c.percent == 70);
-	CHECK(mg_change(m, 8, 0, true) == 0);
-	CHECK(mg_read(m, 8, &c) == 0 && !c.muted);
-	CHECK(mg_read(m, 9, &c) == 0 && strcmp(c.name, "mpg123-2") == 0);
+	CHECK(mg_change(m, 10, -30, false) == 0);
+	CHECK(mg_read(m, 10, &c) == 0 && c.percent == 70);
+	CHECK(mg_change(m, 10, 0, true) == 0);
+	CHECK(mg_read(m, 10, &c) == 0 && c.muted && c.percent == 70);
+	CHECK(mg_change(m, 10, 0, true) == 0);
+	CHECK(mg_read(m, 10, &c) == 0 && !c.muted);
+	CHECK(mg_read(m, 11, &c) == 0 && strcmp(c.name, "mpg123-2") == 0);
 	CHECK(c.percent == 100);
 	/* the demo has players with other volumes, and one muted */
-	CHECK(mg_read(m, 10, &c) == 0 && strcmp(c.name, "firefox-1") == 0);
+	CHECK(mg_read(m, 12, &c) == 0 && strcmp(c.name, "firefox-1") == 0);
 	CHECK(c.percent == 80 && !c.muted);
-	CHECK(mg_read(m, 13, &c) == 0 && strcmp(c.name, "vlc-1") == 0);
+	CHECK(mg_read(m, 15, &c) == 0 && strcmp(c.name, "vlc-1") == 0);
 	CHECK(c.muted);
-	CHECK(mg_read(m, 15, &c) == 0 && strcmp(c.name, "aplay-1") == 0);
+	CHECK(mg_read(m, 17, &c) == 0 && strcmp(c.name, "aplay-1") == 0);
 	CHECK(mg_output_level(m, &rms, &peak, &clipped));
 	CHECK(rms == -60 && !clipped);
+}
+
+/* The Bluetooth devices come after the controls of the card. */
+static void test_bluetooth(mg_mixer *m)
+{
+	mg_control c;
+
+	CHECK(mg_read(m, 8, &c) == 0);
+	CHECK(strcmp(c.name, "Bluetooth Demo Headset") == 0);
+	CHECK(c.direction == MG_OUTPUT && c.volume_available &&
+	      c.switch_available);
+	CHECK(c.percent == 40 && !c.muted && strcmp(c.status, "PLAYING") == 0);
+	CHECK(mg_read(m, 9, &c) == 0);
+	CHECK(strcmp(c.name, "Bluetooth Demo Speaker") == 0);
+	CHECK(c.percent == 70 && strcmp(c.status, "READY") == 0);
+	/* the controls of the card and the players have no status */
+	CHECK(mg_read(m, 0, &c) == 0 && c.status == NULL);
+	CHECK(mg_read(m, 10, &c) == 0 && c.status == NULL);
+
+	/* steps, and the ends of the range */
+	CHECK(mg_change(m, 8, 5, false) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 45);
+	CHECK(mg_change(m, 8, -100, false) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 0 && c.muted);
+	CHECK(mg_change(m, 8, 100, false) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 100 && !c.muted);
+	CHECK(mg_change(m, 8, 5, false) == 0); /* already at the top */
+	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 100);
+	CHECK(mg_change(m, 8, 101, false) == -EINVAL);
+	CHECK(mg_change(m, 8, -101, false) == -EINVAL);
+
+	/* a device set to 0 by hand that was never muted comes back at half */
+	CHECK(mg_change(m, 9, -100, false) == 0);
+	CHECK(mg_change(m, 9, 0, true) == 0);
+	CHECK(mg_read(m, 9, &c) == 0 && c.percent == 50 && !c.muted);
+	CHECK(mg_change(m, 9, 20, false) == 0);
+
+	/* muting sets 0 and unmuting gives the volume back */
+	CHECK(mg_change(m, 9, 0, true) == 0);
+	CHECK(mg_read(m, 9, &c) == 0 && c.percent == 0 && c.muted);
+	CHECK(mg_change(m, 9, 0, true) == 0);
+	CHECK(mg_read(m, 9, &c) == 0 && c.percent == 70 && !c.muted);
+	/* each device remembers its own volume */
+	CHECK(mg_change(m, 8, -40, false) == 0);
+	CHECK(mg_change(m, 8, 0, true) == 0);
+	CHECK(mg_change(m, 9, 0, true) == 0);
+	CHECK(mg_change(m, 8, 0, true) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 60);
+	CHECK(mg_change(m, 9, 0, true) == 0);
+	CHECK(mg_read(m, 9, &c) == 0 && c.percent == 70);
 }
 
 static void test_volume_math(void)
@@ -95,6 +147,7 @@ int main(void)
 	CHECK(mg_open(&m, "ignored", true) == 0);
 	if (m) {
 		test_outputs_and_inputs(m);
+		test_bluetooth(m);
 		test_players(m);
 		CHECK(mg_refresh(m) == 0);
 	}
@@ -102,5 +155,5 @@ int main(void)
 	mg_close(NULL);
 	test_volume_math();
 	return check_finish(
-	    "mixer: demo, clamping, mute, players and volume math");
+	    "mixer: demo, clamping, mute, bluetooth, players and volume math");
 }

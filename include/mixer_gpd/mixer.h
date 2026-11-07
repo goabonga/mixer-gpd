@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
-/* The controls shown by the mixer: the ALSA card, then the daemon players. */
+/*
+ * The controls shown by the mixer: the ALSA card, then the Bluetooth audio
+ * devices, then the daemon players.
+ */
 
 #ifndef MIXER_GPD_MIXER_H
 #define MIXER_GPD_MIXER_H
@@ -21,6 +24,9 @@ typedef struct {
 	int percent;
 	bool muted;
 	mg_direction direction;
+	/* What a Bluetooth device is doing ("READY"...); NULL for the others.
+	 */
+	const char *status;
 } mg_control;
 
 /* Opens the card, or an in-memory demo that touches no hardware. */

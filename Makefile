@@ -42,7 +42,7 @@ $(CTUI_DIR)/build/libctui.a:
 ALSA_CFLAGS := $(shell $(PKG_CONFIG) --cflags alsa)
 ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
 
-MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c
+MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
 
 $(BUILD)/mixer: $(MIXER_OBJECT_SOURCES) include/mixer_gpd/*.h $(CTUI_DEP) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(LDFLAGS) -o $@ \
@@ -129,7 +129,7 @@ $(BUILD)/test_route_switch: tests/test_route_switch.c src/route_switch.c include
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) $(WRAPS) -o $@ tests/test_route_switch.c src/route_switch.c $(ALSA_LIBS)
 
-MIXER_SOURCES := src/mixer.c src/route_switch.c src/client.c src/proto.c
+MIXER_SOURCES := src/mixer.c src/route_switch.c src/client.c src/proto.c src/bluetooth.c
 
 $(BUILD)/test_mixer: tests/test_mixer.c $(MIXER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \

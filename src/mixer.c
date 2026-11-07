@@ -3,17 +3,22 @@
 
 #include "mixer_gpd/mixer.h"
 
+#include "mixer_gpd/bluetooth.h"
 #include "mixer_gpd/client.h"
 #include "mixer_gpd/route_switch.h"
 
 #include <alsa/asoundlib.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define FIXED 8
 #define INPUT_FIRST 4 /* names[4..] are capture controls */
+#define BT_FIRST_SNAPSHOT_MS 300
+#define BT_SAVED 8
+#define BT_DEFAULT_VOLUME 50 /* when unmuting a device that was never heard */
 
 struct mg_mixer {
 	snd_mixer_t *handle;
@@ -24,7 +29,19 @@ struct mg_mixer {
 	mg_client *client; /* the mixing daemon */
 	mg_daemon_state daemon;
 	bool daemon_up;
-	/* controls of the card, then one control per player of the daemon */
+	/* bluetooth-daemon; NULL for the simulated devices of the demo */
+	mg_bt *bt;
+	mg_bt_device devices[MG_BT_DEVICES_MAX];
+	char device_names[MG_BT_DEVICES_MAX][MG_BT_NAME_MAX + 32];
+	size_t device_count;
+	/* the volume a muted device had, to give it back */
+	struct {
+		char addr[MG_BT_ADDR_LENGTH + 1];
+		int volume;
+	} saved[BT_SAVED];
+	size_t saved_next;
+	/* controls of the card, then one per Bluetooth device, then one control
+	 * per player of the daemon */
 	size_t fixed;
 	size_t count;
 	bool demo;
@@ -52,6 +69,7 @@ void mg_close(mg_mixer *mixer)
 	if (mixer->handle)
 		snd_mixer_close(mixer->handle);
 	mg_client_destroy(mixer->client);
+	mg_bt_destroy(mixer->bt);
 	free(mixer);
 }
 
@@ -69,13 +87,102 @@ static const struct {
     {"chromium-1", "chromium", 50, false}, {"aplay-1", "aplay", 20, false},
 };
 
+/* Bluetooth devices of the demo, when no daemon is given to talk to. */
+static const mg_bt_device demo_devices[] = {
+    {"01020304050601", "Demo Headset", MG_BT_STREAMING, 40},
+    {"aabbccddeeff01", "Demo Speaker", MG_BT_READY, 70},
+};
+
+/* Index of the first player: the Bluetooth devices come before them. */
+static size_t first_player(const mg_mixer *m)
+{
+	return m->fixed + m->device_count;
+}
+
+static void recount(mg_mixer *m)
+{
+	m->count = first_player(m) + m->daemon.count;
+}
+
+/* "Bluetooth <name>" for each device; the address tells apart equal names. */
+static void name_devices(mg_mixer *m)
+{
+	for (size_t i = 0; i < m->device_count; i++) {
+		const mg_bt_device *d = &m->devices[i];
+		const char *label = d->name[0] ? d->name : d->addr;
+		bool twin = false;
+
+		for (size_t j = 0; j < m->device_count; j++)
+			twin = twin ||
+			       (j != i && !strcmp(m->devices[j].name, d->name));
+		if (twin && d->name[0])
+			snprintf(m->device_names[i], sizeof(m->device_names[i]),
+				 "Bluetooth %s (%.12s)", label, d->addr);
+		else
+			snprintf(m->device_names[i], sizeof(m->device_names[i]),
+				 "Bluetooth %s", label);
+	}
+}
+
+static void refresh_bluetooth(mg_mixer *m)
+{
+	if (!m->bt)
+		return;
+	mg_bt_poll(m->bt, mg_bt_now());
+	m->device_count = mg_bt_count(m->bt);
+	for (size_t i = 0; i < m->device_count; i++)
+		m->devices[i] = *mg_bt_device_at(m->bt, i);
+	name_devices(m);
+	recount(m);
+}
+
+/* A short-lived command waits for the first snapshot, but not for a daemon
+ * that is not there. */
+static void wait_first_snapshot(mg_mixer *m)
+{
+	uint64_t deadline = mg_bt_now() + BT_FIRST_SNAPSHOT_MS;
+
+	for (;;) {
+		uint64_t now = mg_bt_now();
+		struct pollfd wait = {mg_bt_descriptor(m->bt), POLLIN, 0};
+
+		if (!mg_bt_poll(m->bt, now) || mg_bt_synced(m->bt) ||
+		    now >= deadline)
+			return;
+		poll(&wait, 1, (int)(deadline - now));
+	}
+}
+
+/*
+ * The Bluetooth devices come from bluetooth-daemon, or from the demo when it
+ * has no socket of its own (MIXER_BLUETOOTH_SOCKET) to talk to.
+ */
+static void open_bluetooth(mg_mixer *m)
+{
+	const char *socket = getenv("MIXER_BLUETOOTH_SOCKET");
+
+	if (m->demo && !(socket && *socket)) {
+		m->device_count = sizeof(demo_devices) / sizeof(*demo_devices);
+		memcpy(m->devices, demo_devices, sizeof(demo_devices));
+		name_devices(m);
+		recount(m);
+		return;
+	}
+	m->bt = mg_bt_create(NULL);
+	if (m->bt) {
+		wait_first_snapshot(m);
+		refresh_bluetooth(m);
+	}
+}
+
 static void open_demo(mg_mixer *m)
 {
 	for (size_t i = 0; i < FIXED; i++)
 		m->controls[i] =
 		    (mg_control){names[i], i != 1 && i != 5,
 				 i != 3,   50,
-				 false,	   i < 4 ? MG_OUTPUT : MG_INPUT};
+				 false,	   i < 4 ? MG_OUTPUT : MG_INPUT,
+				 NULL};
 	m->fixed = FIXED;
 	m->daemon_up = true;
 	m->daemon.count = sizeof(demo_players) / sizeof(*demo_players);
@@ -93,6 +200,7 @@ static void open_demo(mg_mixer *m)
 	m->daemon.rms_db = -60;
 	m->daemon.peak_db = -60;
 	m->count = m->fixed + m->daemon.count;
+	open_bluetooth(m);
 }
 
 /* The raw DAC1 routes: unlike the simple switches they gate the audio. */
@@ -171,6 +279,7 @@ int mg_open(mg_mixer **out, const char *card, bool demo)
 	}
 	m->fixed = m->count;
 	m->client = mg_client_create(NULL);
+	open_bluetooth(m);
 	*out = m;
 	return 0;
 }
@@ -184,11 +293,12 @@ static void refresh_daemon(mg_mixer *m)
 		m->daemon = state;
 	else
 		m->daemon.count = 0;
-	m->count = m->fixed + m->daemon.count;
+	recount(m);
 }
 
 int mg_refresh(mg_mixer *m)
 {
+	refresh_bluetooth(m);
 	if (m->demo)
 		return 0;
 	refresh_daemon(m);
@@ -255,7 +365,8 @@ static int read_card_control(const mg_mixer *m, size_t index,
 				: snd_mixer_selem_has_playback_switch(e)) != 0,
 			 0,
 			 false,
-			 m->directions[index]};
+			 m->directions[index],
+			 NULL};
 	if (control->volume_available) {
 		long lo;
 		long hi;
@@ -292,15 +403,35 @@ static int read_card_control(const mg_mixer *m, size_t index,
 	return 0;
 }
 
+static void read_device(const mg_mixer *m, size_t i, mg_control *control)
+{
+	static const char *const states[] = {"CONNECT", "READY", "PLAYING"};
+	const mg_bt_device *d = &m->devices[i];
+	bool known = d->volume >= 0;
+
+	*control = (mg_control){m->device_names[i],
+				known,
+				known,
+				known ? d->volume : 0,
+				known && d->volume == 0,
+				MG_OUTPUT,
+				states[d->state]};
+}
+
 int mg_read(mg_mixer *m, size_t index, mg_control *control)
 {
 	if (index >= m->count)
 		return -EINVAL;
-	if (index >= m->fixed) {
-		const mg_client_info *p = &m->daemon.clients[index - m->fixed];
+	if (index >= first_player(m)) {
+		const mg_client_info *p =
+		    &m->daemon.clients[index - first_player(m)];
 
-		*control = (mg_control){p->id,	    true,	   true,
-					p->percent, p->muted != 0, MG_APP};
+		*control = (mg_control){p->id,	       true,   true, p->percent,
+					p->muted != 0, MG_APP, NULL};
+		return 0;
+	}
+	if (index >= m->fixed) {
+		read_device(m, index - m->fixed, control);
 		return 0;
 	}
 	if (m->demo) {
@@ -341,7 +472,7 @@ long mg_volume_target(long lo, long hi, long current, int delta)
 /* A player: its volume and mute live in the daemon. */
 static int change_player(mg_mixer *m, size_t index, int delta, bool toggle)
 {
-	mg_client_info *p = &m->daemon.clients[index - m->fixed];
+	mg_client_info *p = &m->daemon.clients[index - first_player(m)];
 	int percent = p->percent;
 	int muted = p->muted;
 	int rc;
@@ -364,6 +495,62 @@ static int change_player(mg_mixer *m, size_t index, int delta, bool toggle)
 	}
 	p->percent = percent;
 	p->muted = muted;
+	return 0;
+}
+
+/* The volume the device had before it was muted. */
+static int recall(const mg_mixer *m, const char *addr)
+{
+	for (size_t i = 0; i < BT_SAVED; i++)
+		if (!strcmp(m->saved[i].addr, addr) && m->saved[i].volume > 0)
+			return m->saved[i].volume;
+	return BT_DEFAULT_VOLUME;
+}
+
+static void remember(mg_mixer *m, const char *addr, int volume)
+{
+	size_t slot = m->saved_next;
+
+	for (size_t i = 0; i < BT_SAVED; i++)
+		if (!strcmp(m->saved[i].addr, addr))
+			slot = i;
+	if (slot == m->saved_next)
+		m->saved_next = (m->saved_next + 1) % BT_SAVED;
+	memcpy(m->saved[slot].addr, addr, sizeof(m->saved[slot].addr));
+	m->saved[slot].volume = volume;
+}
+
+/*
+ * A Bluetooth device: its volume lives in bluetooth-daemon. Muting sets it to
+ * 0 and remembers it; unmuting gives it back.
+ */
+static int change_device(mg_mixer *m, size_t index, int delta, bool toggle)
+{
+	mg_bt_device *d = &m->devices[index - m->fixed];
+	int target;
+
+	if (d->volume < 0)
+		return -ENOTSUP;
+	if (toggle) {
+		if (d->volume > 0)
+			remember(m, d->addr, d->volume);
+		target = d->volume > 0 ? 0 : recall(m, d->addr);
+	} else {
+		if (delta < -100 || delta > 100)
+			return -EINVAL;
+		target = d->volume + delta;
+		target = target < 0 ? 0 : (target > 100 ? 100 : target);
+	}
+	if (target == d->volume)
+		return 0;
+	if (m->bt) {
+		int rc = mg_bt_volume(m->bt, d->addr, target);
+
+		if (rc < 0)
+			return rc;
+		mg_bt_note_volume(m->bt, d->addr, target);
+	}
+	d->volume = target;
 	return 0;
 }
 
@@ -414,8 +601,10 @@ int mg_change(mg_mixer *m, size_t index, int delta, bool toggle)
 
 	if (rc < 0)
 		return rc;
-	if (index >= m->fixed)
+	if (index >= first_player(m))
 		return change_player(m, index, delta, toggle);
+	if (index >= m->fixed)
+		return change_device(m, index, delta, toggle);
 	if (toggle) {
 		if (!c.switch_available)
 			return -ENOTSUP;
