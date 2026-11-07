@@ -8,6 +8,7 @@ CFLAGS  += -std=c17 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 CPPFLAGS += -D_GNU_SOURCE
 PREFIX  ?= /usr/local
 PKG_CONFIG ?= pkg-config
+PYTHON ?= python3
 SANITIZE ?= address,undefined
 # -fno-pie -no-pie: on linux-hardened a PIE lands inside the ASan shadow range.
 SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all)
@@ -19,11 +20,32 @@ PLUGIN  := libasound_module_pcm_mixer.so
 
 all: $(BUILD)/mixer $(BUILD)/mixer-daemon $(BUILD)/$(PLUGIN) ## Build everything (default target).
 
-$(BUILD)/mixer: src/main.c include/mixer_gpd/version.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ src/main.c
+# ctui provides the interface components: an installed ctui.pc, else the
+# sibling checkout, which is built on demand.
+CTUI_DIR ?= ../ctui
+ifeq ($(shell $(PKG_CONFIG) --exists ctui && echo yes),yes)
+CTUI_CFLAGS := $(shell $(PKG_CONFIG) --cflags ctui)
+CTUI_LIBS := $(shell $(PKG_CONFIG) --libs ctui)
+CTUI_DEP :=
+else
+CTUI_CFLAGS := -I$(CTUI_DIR)/include
+CTUI_LIBS := $(CTUI_DIR)/build/libctui.a -lm
+CTUI_DEP := $(CTUI_DIR)/build/libctui.a
+endif
+NCURSES_CFLAGS := $(shell $(PKG_CONFIG) --cflags ncursesw)
+NCURSES_LIBS := $(shell $(PKG_CONFIG) --libs ncursesw)
+
+$(CTUI_DIR)/build/libctui.a:
+	$(MAKE) -C $(CTUI_DIR) build/libctui.a
 
 ALSA_CFLAGS := $(shell $(PKG_CONFIG) --cflags alsa)
 ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
+
+MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c
+
+$(BUILD)/mixer: $(MIXER_OBJECT_SOURCES) include/mixer_gpd/*.h $(CTUI_DEP) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(LDFLAGS) -o $@ \
+		$(MIXER_OBJECT_SOURCES) $(CTUI_LIBS) $(NCURSES_LIBS) $(ALSA_LIBS) -lm -pthread
 
 PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
 ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
@@ -42,7 +64,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
@@ -54,6 +76,8 @@ test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_
 	$(BUILD)/test_mixer
 	$(BUILD)/test_state
 	$(BUILD)/test_meter
+	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_cli.py
+	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_ui.py
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -66,8 +90,8 @@ format: ## Format the sources with clang-format.
 format-check: ## Fail when a source is not formatted.
 	clang-format --dry-run -Werror $(SOURCES)
 
-lint: ## Run clang-tidy on the sources.
-	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) -std=c17 -Iinclude
+lint: $(CTUI_DEP) ## Run clang-tidy on the sources.
+	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -std=c17 -Iinclude
 
 $(BUILD)/test_engine: tests/test_engine.c src/engine.c include/mixer_gpd/engine.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -135,7 +159,9 @@ help: ## Show the targets and the build options.
 		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
 		'LDFLAGS' 'Linker flags.' \
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
+		'CTUI_DIR' 'ctui checkout built when no ctui is installed (default: ../ctui).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
 		'ALSA_PLUGIN_DIR' 'Directory of the ALSA plugin (default: PREFIX/lib/alsa-lib).' \
 		'DESTDIR' 'Installation staging directory.' \
+		'PYTHON' 'Python 3 executable of the command tests (default: python3).' \
 		'SANITIZE' 'Test sanitizers (default: address,undefined; empty disables them).'

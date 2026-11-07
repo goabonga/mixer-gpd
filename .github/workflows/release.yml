@@ -213,11 +213,16 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Install the toolchain
-        run: pacman -Syu --noconfirm --needed git github-cli alsa-lib
+        run: pacman -Syu --noconfirm --needed git github-cli alsa-lib ncurses python
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release.outputs.tag }}
           persist-credentials: false
+      - name: Fetch ctui
+        run: |
+          git init ../ctui
+          git -C ../ctui fetch --depth 1 https://github.com/goabonga/ctui.git 5ed38af2e71f7d844fac05bac6e69c2689552c7c # v0.1.0
+          git -C ../ctui checkout --detach FETCH_HEAD
       - name: Build and test the tagged source
         shell: bash
         run: |
@@ -232,7 +237,8 @@ jobs:
           version=${TAG#v}
           name="mixer-gpd-${version}-linux-x86_64"
           mkdir -p "dist/${name}"
-          cp build/mixer LICENSE README.md "dist/${name}/"
+          cp build/mixer build/mixer-daemon build/libasound_module_pcm_mixer.so LICENSE README.md "dist/${name}/"
+          cp -r routing "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "$name"
           rm -rf "dist/${name}"
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")

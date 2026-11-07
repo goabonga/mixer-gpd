@@ -76,11 +76,16 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Install the toolchain
-        run: pacman -Syu --noconfirm --needed clang git alsa-lib
+        run: pacman -Syu --noconfirm --needed clang git alsa-lib ncurses python
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      - name: Fetch ctui
+        run: |
+          git init ../ctui
+          git -C ../ctui fetch --depth 1 https://github.com/goabonga/ctui.git 5ed38af2e71f7d844fac05bac6e69c2689552c7c # v0.1.0
+          git -C ../ctui checkout --detach FETCH_HEAD
       - name: clang-format
         shell: bash
         run: make format-check 2>&1 | tee lint.txt
@@ -101,11 +106,16 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Install the toolchain
-        run: pacman -Syu --noconfirm --needed clang git alsa-lib
+        run: pacman -Syu --noconfirm --needed clang git alsa-lib ncurses python
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      - name: Fetch ctui
+        run: |
+          git init ../ctui
+          git -C ../ctui fetch --depth 1 https://github.com/goabonga/ctui.git 5ed38af2e71f7d844fac05bac6e69c2689552c7c # v0.1.0
+          git -C ../ctui checkout --detach FETCH_HEAD
       - name: Build with gcc and clang
         shell: bash
         run: |
@@ -130,11 +140,16 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Install the toolchain
-        run: pacman -Syu --noconfirm --needed clang git alsa-lib
+        run: pacman -Syu --noconfirm --needed clang git alsa-lib ncurses python
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      - name: Fetch ctui
+        run: |
+          git init ../ctui
+          git -C ../ctui fetch --depth 1 https://github.com/goabonga/ctui.git 5ed38af2e71f7d844fac05bac6e69c2689552c7c # v0.1.0
+          git -C ../ctui checkout --detach FETCH_HEAD
       - name: Unit tests with gcc and clang (ASan, UBSan)
         shell: bash
         run: |
