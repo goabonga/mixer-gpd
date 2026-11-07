@@ -9,7 +9,7 @@ CPPFLAGS += -D_GNU_SOURCE
 PREFIX  ?= /usr/local
 BUILD   := build
 
-.PHONY: all clean install
+.PHONY: all test clean install
 
 all: $(BUILD)/mixer
 
@@ -18,6 +18,14 @@ $(BUILD)/mixer: src/main.c include/mixer_gpd/version.h | $(BUILD)
 
 $(BUILD):
 	mkdir -p $@
+
+# Unit tests.
+test: $(BUILD)/test_ring
+	$(BUILD)/test_ring
+
+$(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -g $(LDFLAGS) -o $@ \
+		tests/test_ring.c src/ring.c -pthread
 
 install: all
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
