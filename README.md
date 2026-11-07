@@ -82,6 +82,23 @@ one raw step: on `DAC1` (88 steps, 1.15 % each) `1%+` moves exactly one. With
 card itself lacks. A control without a volume or without a switch refuses the
 action that does not concern it.
 
+## Signal meters
+
+The IN and OUT bars show the RMS level in dBFS on a -60 to 0 scale, a peak-hold
+marker and a clip indicator that stays lit for a second. Green is below -18 dBFS,
+yellow up to -6, red above, from the `ctui` meter. They aggregate the channels:
+they are not a meter per control. The samples are processed in memory and not
+saved; `--demo` simulates the levels and says so.
+
+IN captures from an ALSA PCM (48 kHz, 16-bit stereo, mono as a fallback): the
+`mixer_input` route of the installed configuration, else `plughw:` of the card.
+An existing capture can make the device busy; choose a shared PCM such as `dsnoop`
+with `--input-device PCM`. OUT shows the level of the mix of the daemon when it
+answers, else the ALSA capture PCM given with `--output-monitor PCM` (a playback
+PCM alone cannot be monitored). Without either it says why OUT is unavailable.
+`--no-meters` disables the capture and `--audio-info` prints the resolved sources
+without opening any hardware.
+
 ## Tests
 
 ```bash
