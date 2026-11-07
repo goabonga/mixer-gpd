@@ -42,7 +42,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
@@ -51,6 +51,7 @@ test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_
 	$(BUILD)/test_plugin $(abspath $(BUILD)/$(PLUGIN))
 	$(BUILD)/test_client
 	$(BUILD)/test_route_switch
+	$(BUILD)/test_mixer
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -97,6 +98,12 @@ WRAPS := -Wl,--wrap=snd_hctl_elem_info,--wrap=snd_ctl_elem_info_get_count,--wrap
 $(BUILD)/test_route_switch: tests/test_route_switch.c src/route_switch.c include/mixer_gpd/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) $(WRAPS) -o $@ tests/test_route_switch.c src/route_switch.c $(ALSA_LIBS)
+
+MIXER_SOURCES := src/mixer.c src/route_switch.c src/client.c src/proto.c
+
+$(BUILD)/test_mixer: tests/test_mixer.c $(MIXER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_mixer.c $(MIXER_SOURCES) $(ALSA_LIBS)
 
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer

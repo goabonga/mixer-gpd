@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+#include "check.h"
+#include "mixer_gpd/mixer.h"
+
+#include <string.h>
+
+static void test_outputs_and_inputs(mg_mixer *m)
+{
+	mg_control c;
+
+	CHECK(mg_count(m) == 16);
+	CHECK(mg_read(m, 0, &c) == 0 && c.percent == 50 && !c.muted);
+	CHECK(mg_change(m, 0, 100, false) == 0);
+	CHECK(mg_read(m, 0, &c) == 0 && c.percent == 100);
+	CHECK(mg_change(m, 0, -100, false) == 0);
+	CHECK(mg_read(m, 0, &c) == 0 && c.percent == 0);
+	CHECK(mg_change(m, 0, 0, true) == 0);
+	CHECK(mg_read(m, 0, &c) == 0 && c.muted);
+	CHECK(mg_change(m, 0, 0, true) == 0);
+	CHECK(mg_read(m, 0, &c) == 0 && !c.muted);
+
+	/* controls without a volume or without a switch refuse the action */
+	CHECK(mg_change(m, 1, 5, false) < 0);
+	CHECK(mg_change(m, 3, 0, true) < 0);
+	CHECK(mg_read(m, 16, &c) < 0 && mg_change(m, 16, 5, false) < 0);
+
+	CHECK(mg_read(m, 4, &c) == 0 && c.direction == MG_INPUT);
+	CHECK(mg_change(m, 4, 5, false) == 0);
+	CHECK(mg_read(m, 4, &c) == 0 && c.percent == 55);
+	CHECK(mg_read(m, 0, &c) == 0 && c.direction == MG_OUTPUT);
+	CHECK(c.percent == 0);
+	CHECK(mg_change(m, 4, 0, true) == 0);
+	CHECK(mg_read(m, 4, &c) == 0 && c.muted);
+}
+
+/* The players of the daemon come after the controls of the card. */
+static void test_players(mg_mixer *m)
+{
+	mg_control c;
+	double rms = 0;
+	double peak = 0;
+	bool clipped = false;
+
+	CHECK(mg_read(m, 8, &c) == 0 && strcmp(c.name, "mpg123-1") == 0);
+	CHECK(c.direction == MG_APP && c.percent == 100 && c.switch_available);
+	CHECK(mg_change(m, 8, -30, false) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && c.percent == 70);
+	CHECK(mg_change(m, 8, 0, true) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && c.muted && c.percent == 70);
+	CHECK(mg_change(m, 8, 0, true) == 0);
+	CHECK(mg_read(m, 8, &c) == 0 && !c.muted);
+	CHECK(mg_read(m, 9, &c) == 0 && strcmp(c.name, "mpg123-2") == 0);
+	CHECK(c.percent == 100);
+	/* the demo has players with other volumes, and one muted */
+	CHECK(mg_read(m, 10, &c) == 0 && strcmp(c.name, "firefox-1") == 0);
+	CHECK(c.percent == 80 && !c.muted);
+	CHECK(mg_read(m, 13, &c) == 0 && strcmp(c.name, "vlc-1") == 0);
+	CHECK(c.muted);
+	CHECK(mg_read(m, 15, &c) == 0 && strcmp(c.name, "aplay-1") == 0);
+	CHECK(mg_output_level(m, &rms, &peak, &clipped));
+	CHECK(rms == -60 && !clipped);
+}
+
+static void test_volume_math(void)
+{
+	/* DAC1: 88 steps, one is 1.15 %; a 1 % step moves by exactly one step,
+	 * up and down, and stops at the ends. */
+	for (long v = 0; v <= 87; v++) {
+		if (v < 87)
+			CHECK(mg_volume_target(0, 87, v, 1) == v + 1);
+		if (v > 0)
+			CHECK(mg_volume_target(0, 87, v, -1) == v - 1);
+	}
+	CHECK(mg_volume_target(0, 87, 87, 1) == 87);
+	CHECK(mg_volume_target(0, 87, 0, -1) == 0);
+	CHECK(mg_volume_target(0, 87, 50, 0) == 50);
+	CHECK(mg_volume_target(0, 87, 10, 100) == 87);
+	CHECK(mg_volume_target(0, 87, 10, -100) == 0);
+	CHECK(mg_volume_target(0, 100, 50, 5) == 55);
+	CHECK(mg_volume_target(0, 87, 40, 5) >= 44);
+	CHECK(mg_volume_target(0, 0, 0, 5) == 0);
+	/* one step below the top of DAC1 reads 99 % (amixer says 99) */
+	CHECK(mg_volume_percent(0, 87, 87) == 100);
+	CHECK(mg_volume_percent(0, 87, 86) == 99);
+	CHECK(mg_volume_percent(0, 87, 0) == 0);
+	CHECK(mg_volume_percent(0, 0, 0) == 0);
+}
+
+int main(void)
+{
+	mg_mixer *m = NULL;
+
+	CHECK(mg_open(&m, "ignored", true) == 0);
+	if (m) {
+		test_outputs_and_inputs(m);
+		test_players(m);
+		CHECK(mg_refresh(m) == 0);
+	}
+	mg_close(m);
+	mg_close(NULL);
+	test_volume_math();
+	return check_finish(
+	    "mixer: demo, clamping, mute, players and volume math");
+}

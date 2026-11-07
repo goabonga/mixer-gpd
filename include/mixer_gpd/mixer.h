@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+/* The controls shown by the mixer: the ALSA card, then the daemon players. */
+
+#ifndef MIXER_GPD_MIXER_H
+#define MIXER_GPD_MIXER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef struct mg_mixer mg_mixer;
+
+/* MG_APP: an application playing through the mixing daemon (one per player). */
+typedef enum { MG_OUTPUT, MG_INPUT, MG_APP } mg_direction;
+
+typedef struct {
+	const char *name;
+	bool volume_available;
+	bool switch_available;
+	int percent;
+	bool muted;
+	mg_direction direction;
+} mg_control;
+
+/* Opens the card, or an in-memory demo that touches no hardware. */
+int mg_open(mg_mixer **out, const char *card, bool demo);
+void mg_close(mg_mixer *mixer);
+size_t mg_count(const mg_mixer *mixer);
+int mg_read(mg_mixer *mixer, size_t index, mg_control *control);
+
+/* Level in percent of a raw value, rounded to the nearest. */
+int mg_volume_percent(long lo, long hi, long value);
+
+/* Raw value after a change of delta percent: at least one step, in [lo, hi]. */
+long mg_volume_target(long lo, long hi, long current, int delta);
+
+/* Changes the volume by delta percent, or toggles the mute. */
+int mg_change(mg_mixer *mixer, size_t index, int delta, bool toggle);
+
+/* Reads the daemon again and handles the ALSA events. */
+int mg_refresh(mg_mixer *mixer);
+
+/* Level of what the daemon plays, when it is running; false otherwise. */
+bool mg_output_level(const mg_mixer *mixer, double *rms_db, double *peak_db,
+		     bool *clipping);
+
+const char *mg_error(int error);
+
+#endif /* MIXER_GPD_MIXER_H */
