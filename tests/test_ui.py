@@ -44,6 +44,19 @@ def drive(term):
         os.write(master, b' \x0c')
         read_for(master, output)
         assert b'[ ] Ext Spk' in output[mark:]
+        # the Bluetooth devices follow the controls of the card, with what they are doing
+        assert b'Bluetooth Demo Headset' in output and b'PLAYING' in output
+        assert b'Bluetooth Demo Speaker' in output and b'READY' in output
+        mark = len(output)
+        os.write(master, b'\x1bOB\x1bOB\x1bOB+\x0c')
+        read_for(master, output)
+        assert b' 45%' in output[mark:], 'volume of the first device'
+        mark = len(output)
+        os.write(master, b'm\x0c')
+        read_for(master, output)
+        assert b'MUTED' in output[mark:] and b'  0%' in output[mark:], 'mute of the device'
+        os.write(master, b'm\x0c')
+        read_for(master, output)
         if term == 'xterm-256color':
             assert b'\xee\x82\xb0' in output, 'Powerline chevrons missing'
             assert b'\xe2\x96\x88' in output, 'Unicode gauge missing'

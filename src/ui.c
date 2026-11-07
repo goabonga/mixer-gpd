@@ -101,7 +101,9 @@ static void gauge(int row, int x, const mg_control *control, int width)
 
 	if (!control->volume_available) {
 		paint(ctui_attr(CTUI_PAIR_MUTED, false));
-		mvaddstr(row, x, "Switch only (no volume)");
+		mvaddstr(row, x,
+			 control->status ? "Volume unknown"
+					 : "Switch only (no volume)");
 	} else {
 		ctui_gauge_draw(row, x, width, !control->muted,
 				control->percent, 100);
@@ -250,7 +252,9 @@ static void draw_control(const mg_control *c, const mg_control *ext, int y,
 		width = BAR_MAX;
 	ctui_frame_draw(y, x, ROWS_PER_CONTROL + (ext ? 1 : 0), w, lit, false,
 			c->name);
-	if (c->switch_available)
+	if (c->status)
+		state = c->switch_available && c->muted ? "MUTED" : c->status;
+	else if (c->switch_available)
 		state = c->muted ? "MUTED" : "ON";
 	gauge(y + 1, x + 2, c, width);
 	paint(ctui_attr(c->muted ? CTUI_PAIR_ERROR : CTUI_PAIR_BODY, lit));
