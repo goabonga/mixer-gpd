@@ -1,25 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
+#include "check.h"
 #include "mixer_gpd/ring.h"
 
 #include <pthread.h>
-#include <stdio.h>
 #include <stdlib.h>
 
 #define FRAMES 64
 #define TOTAL 200000u
-
-static int failures;
-
-#define CHECK(cond)                                                            \
-	do {                                                                   \
-		if (!(cond)) {                                                 \
-			fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, \
-				__LINE__, #cond);                              \
-			failures++;                                            \
-		}                                                              \
-	} while (0)
 
 static mg_ring *shared;
 
@@ -96,10 +85,5 @@ int main(void)
 {
 	test_wrap();
 	test_threads();
-	if (failures) {
-		fprintf(stderr, "%d check(s) failed\n", failures);
-		return 1;
-	}
-	puts("ring: wrap-around, full/empty and threaded order passed");
-	return 0;
+	return check_finish("ring: wrap-around, full/empty and threaded order");
 }
