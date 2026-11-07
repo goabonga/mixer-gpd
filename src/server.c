@@ -1,0 +1,428 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+#include "mixer_gpd/server.h"
+
+#include "mixer_gpd/engine.h"
+#include "mixer_gpd/proto.h"
+#include "mixer_gpd/ring.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define CLIENTS_MAX 32
+#define FRAMES_MIN 256u
+#define FRAMES_MAX 65536u
+#define BLOCK_MAX 4096u
+
+typedef struct {
+	int fd; /* < 0: free slot */
+	int pid;
+	bool player;
+	char id[MG_PROTO_ID_MAX];
+	char name[MG_PROTO_NAME_MAX];
+	int percent;
+	bool muted;
+	uint32_t gain;
+	mg_ring *ring;
+	size_t size;
+	mg_levels levels;
+} client;
+
+/* Volume and mute of a player id, kept after the player left. */
+typedef struct {
+	bool used;
+	char id[MG_PROTO_ID_MAX];
+	int percent;
+	bool muted;
+} remembered;
+
+struct mg_server {
+	int listener;
+	client clients[CLIENTS_MAX];
+	remembered memory[MG_PROTO_CLIENTS_MAX];
+	unsigned int next_memory;
+	mg_levels mix;
+	bool output_open;
+};
+
+static bool live_player(const client *c)
+{
+	return c->fd >= 0 && c->player;
+}
+
+static void remember(mg_server *s, const client *c)
+{
+	remembered *slot = NULL;
+
+	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++)
+		if (s->memory[i].used && strcmp(s->memory[i].id, c->id) == 0)
+			slot = &s->memory[i];
+	if (!slot)
+		slot = &s->memory[s->next_memory++ % MG_PROTO_CLIENTS_MAX];
+	slot->used = true;
+	snprintf(slot->id, sizeof(slot->id), "%s", c->id);
+	slot->percent = c->percent;
+	slot->muted = c->muted;
+}
+
+static void drop(mg_server *s, client *c)
+{
+	if (c->player)
+		remember(s, c);
+	if (c->ring)
+		munmap(c->ring, c->size);
+	close(c->fd);
+	*c = (client){.fd = -1};
+}
+
+mg_server *mg_server_create(int listen_fd)
+{
+	mg_server *s = calloc(1, sizeof(*s));
+
+	if (!s)
+		return NULL;
+	s->listener = listen_fd;
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		s->clients[i].fd = -1;
+	return s;
+}
+
+void mg_server_destroy(mg_server *s)
+{
+	if (!s)
+		return;
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		if (s->clients[i].fd >= 0)
+			drop(s, &s->clients[i]);
+	close(s->listener);
+	free(s);
+}
+
+/* Name of the process of pid, or pid-N when /proc does not tell. */
+static void process_name(int pid, char *name, size_t size)
+{
+	char path[48];
+	char text[MG_PROTO_NAME_MAX] = "";
+	size_t n = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/proc/%d/comm", pid);
+	f = fopen(path, "re");
+	if (f) {
+		n = fread(text, 1, sizeof(text) - 1, f);
+		fclose(f);
+	}
+	text[n] = '\0';
+	if (strchr(text, '\n'))
+		*strchr(text, '\n') = '\0';
+	if (n)
+		snprintf(name, size, "%s", text);
+	else
+		snprintf(name, size, "pid-%d", pid);
+}
+
+static client *find_player(mg_server *s, const char *id)
+{
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		if (live_player(&s->clients[i]) &&
+		    strcmp(s->clients[i].id, id) == 0)
+			return &s->clients[i];
+	return NULL;
+}
+
+static unsigned int count_players(const mg_server *s)
+{
+	unsigned int n = 0;
+
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		if (live_player(&s->clients[i]))
+			n++;
+	return n;
+}
+
+static void refuse(client *c, int error)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_REFUSE};
+
+	reply.u.refuse.error = error;
+	mg_proto_send(c->fd, &reply, -1);
+}
+
+/* Creates the shared ring of a new player; returns its memfd or -errno. */
+static int make_ring(client *c, uint32_t frames)
+{
+	size_t size = mg_ring_bytes(frames);
+	int memory = memfd_create("mixer-ring", MFD_CLOEXEC);
+	void *mapping;
+
+	if (memory < 0)
+		return -errno;
+	if (ftruncate(memory, (off_t)size) < 0) {
+		int error = errno;
+
+		close(memory);
+		return -error;
+	}
+	mapping =
+	    mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
+	if (mapping == MAP_FAILED) {
+		int error = errno;
+
+		close(memory);
+		return -error;
+	}
+	c->ring = mg_ring_init(mapping, frames);
+	c->size = size;
+	return memory;
+}
+
+/* The smallest number unused by a connected player of that name. */
+static void generate_id(mg_server *s, client *c)
+{
+	char name[MG_PROTO_NAME_MAX];
+
+	snprintf(name, sizeof(name), "%s", c->name);
+	for (int n = 1;; n++) {
+		snprintf(c->id, sizeof(c->id), "%.24s-%d", name, n);
+		if (!find_player(s, c->id))
+			return;
+	}
+}
+
+static void play(mg_server *s, client *c, const mg_msg *request)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_ACCEPT};
+	uint32_t frames = request->u.play.frames;
+	int memory;
+
+	if (c->player || count_players(s) >= MG_PROTO_CLIENTS_MAX) {
+		refuse(c, EBUSY);
+		return;
+	}
+	if (frames < FRAMES_MIN || frames > FRAMES_MAX) {
+		refuse(c, EINVAL);
+		return;
+	}
+	memory = make_ring(c, frames);
+	if (memory < 0) {
+		refuse(c, -memory);
+		return;
+	}
+	process_name(c->pid, c->name, sizeof(c->name));
+	generate_id(s, c);
+	c->player = true;
+	c->percent = 100;
+	c->muted = false;
+	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++) {
+		if (!s->memory[i].used || strcmp(s->memory[i].id, c->id) != 0)
+			continue;
+		c->percent = s->memory[i].percent;
+		c->muted = s->memory[i].muted;
+	}
+	c->gain = c->muted ? 0 : mg_gain_from_percent(c->percent);
+	reply.u.accept.frames = frames;
+	snprintf(reply.u.accept.id, sizeof(reply.u.accept.id), "%s", c->id);
+	mg_proto_send(c->fd, &reply, memory);
+	close(memory);
+}
+
+static void list(mg_server *s, client *c)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_STATE};
+	mg_level_reading mix = mg_levels_take(&s->mix);
+
+	reply.u.state.clipped = mix.clipped;
+	reply.u.state.rms_db = (float)mix.rms_db;
+	reply.u.state.peak_db = (float)mix.peak_db;
+	reply.u.state.output_open = s->output_open;
+	for (int i = 0;
+	     i < CLIENTS_MAX && reply.u.state.count < MG_PROTO_CLIENTS_MAX;
+	     i++) {
+		client *p = &s->clients[i];
+		mg_level_reading level;
+		mg_client_info *info;
+
+		if (!live_player(p))
+			continue;
+		level = mg_levels_take(&p->levels);
+		info = &reply.u.state.clients[reply.u.state.count++];
+		snprintf(info->id, sizeof(info->id), "%s", p->id);
+		snprintf(info->name, sizeof(info->name), "%s", p->name);
+		info->pid = p->pid;
+		info->percent = p->percent;
+		info->muted = p->muted;
+		info->rms_db = (float)level.rms_db;
+		info->peak_db = (float)level.peak_db;
+	}
+	mg_proto_send(c->fd, &reply, -1);
+}
+
+static void set(mg_server *s, client *c, const mg_msg *request)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_OK};
+	char id[MG_PROTO_ID_MAX];
+	client *target;
+
+	snprintf(id, sizeof(id), "%s", request->u.set.id);
+	target = find_player(s, id);
+	if (!target) {
+		reply.type = MG_MSG_REFUSE;
+		reply.u.refuse.error = ENOENT;
+	} else {
+		if (request->u.set.percent >= 0)
+			target->percent = request->u.set.percent > 100
+					      ? 100
+					      : request->u.set.percent;
+		if (request->u.set.muted >= 0)
+			target->muted = request->u.set.muted != 0;
+		remember(s, target);
+	}
+	mg_proto_send(c->fd, &reply, -1);
+}
+
+static void handle(mg_server *s, client *c, const mg_msg *message)
+{
+	switch (message->type) {
+	case MG_MSG_PLAY:
+		play(s, c, message);
+		break;
+	case MG_MSG_LIST:
+		list(s, c);
+		break;
+	case MG_MSG_SET:
+		set(s, c, message);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Accepts a connection in a free slot. The permissions of the socket decide
+ * who may connect. */
+static void accept_client(mg_server *s)
+{
+	int fd = accept4(s->listener, NULL, NULL, SOCK_CLOEXEC);
+	int pid = 0;
+	client *slot = NULL;
+
+	if (fd < 0)
+		return;
+	for (int i = 0; i < CLIENTS_MAX && !slot; i++)
+		if (s->clients[i].fd < 0)
+			slot = &s->clients[i];
+	if (!slot || mg_proto_peer(fd, &pid, NULL) < 0) {
+		close(fd);
+		return;
+	}
+	*slot = (client){.fd = fd, .pid = pid};
+}
+
+static void receive(mg_server *s, client *c)
+{
+	mg_msg message;
+	int attached = -1;
+	int rc = mg_proto_recv(c->fd, &message, &attached);
+
+	if (attached >= 0)
+		close(attached);
+	if (rc == 0)
+		handle(s, c, &message);
+	else if (rc != -EPROTO)
+		drop(s, c);
+}
+
+void mg_server_service(mg_server *s)
+{
+	struct pollfd fds[CLIENTS_MAX + 1];
+	int owner[CLIENTS_MAX + 1];
+	unsigned int n = 0;
+
+	fds[n] = (struct pollfd){s->listener, POLLIN, 0};
+	owner[n++] = -1;
+	for (int i = 0; i < CLIENTS_MAX; i++) {
+		if (s->clients[i].fd < 0)
+			continue;
+		fds[n] = (struct pollfd){s->clients[i].fd, POLLIN, 0};
+		owner[n++] = i;
+	}
+	if (poll(fds, n, 0) <= 0)
+		return;
+	for (unsigned int k = 0; k < n; k++) {
+		if (!fds[k].revents)
+			continue;
+		if (owner[k] < 0)
+			accept_client(s);
+		else
+			receive(s, &s->clients[owner[k]]);
+	}
+}
+
+void mg_server_mix(mg_server *s, int16_t *out, uint32_t frames)
+{
+	int32_t accumulator[2 * BLOCK_MAX];
+	int16_t block[2 * BLOCK_MAX];
+	bool clipped = false;
+
+	if (frames > BLOCK_MAX)
+		frames = BLOCK_MAX;
+	memset(accumulator, 0, sizeof(int32_t) * 2 * frames);
+	for (int i = 0; i < CLIENTS_MAX; i++) {
+		client *c = &s->clients[i];
+		uint32_t got;
+		uint32_t target;
+		mg_msg tick = {.version = MG_PROTO_VERSION,
+			       .type = MG_MSG_TICK};
+
+		if (!live_player(c) || !atomic_load(&c->ring->running))
+			continue;
+		memset(block, 0, sizeof(int16_t) * 2 * frames);
+		got = mg_ring_read(c->ring, block, frames);
+		if (got == 0) {
+			atomic_fetch_add(&c->ring->underruns, 1);
+			continue;
+		}
+		target = c->muted ? 0 : mg_gain_from_percent(c->percent);
+		mg_levels_add(&c->levels, block, got, false);
+		mg_mix_add(accumulator, block, frames, c->gain, target);
+		c->gain = target;
+		mg_proto_send(c->fd, &tick, -1);
+	}
+	mg_mix_finish(accumulator, out, frames, &clipped);
+	mg_levels_add(&s->mix, out, frames, clipped);
+}
+
+unsigned int mg_server_running(const mg_server *s)
+{
+	unsigned int n = 0;
+
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		if (live_player(&s->clients[i]) &&
+		    atomic_load(&s->clients[i].ring->running))
+			n++;
+	return n;
+}
+
+void mg_server_set_output_open(mg_server *s, bool open)
+{
+	s->output_open = open;
+}
+
+unsigned int mg_server_descriptors(const mg_server *s, int *fds,
+				   unsigned int max)
+{
+	unsigned int n = 0;
+
+	if (n < max)
+		fds[n++] = s->listener;
+	for (int i = 0; i < CLIENTS_MAX && n < max; i++)
+		if (s->clients[i].fd >= 0)
+			fds[n++] = s->clients[i].fd;
+	return n;
+}

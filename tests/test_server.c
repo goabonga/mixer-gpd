@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+#include "check.h"
+#include "mixer_gpd/engine.h"
+#include "mixer_gpd/proto.h"
+#include "mixer_gpd/ring.h"
+#include "mixer_gpd/server.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define PERIOD 480u
+
+typedef struct {
+	int fd;
+	mg_ring *ring;
+	char id[MG_PROTO_ID_MAX];
+} player;
+
+static mg_server *server;
+
+static void exchange(int fd, const mg_msg *request, mg_msg *reply,
+		     int *attached)
+{
+	CHECK(mg_proto_send(fd, request, -1) == 0);
+	mg_server_service(server);
+	CHECK(mg_proto_recv(fd, reply, attached) == 0);
+}
+
+static player connect_player(const char *path, uint32_t frames, mg_msg *reply)
+{
+	player p = {mg_proto_connect(path), NULL, ""};
+	mg_msg request = {.version = MG_PROTO_VERSION,
+			  .type = MG_MSG_PLAY,
+			  .u.play = {frames}};
+	int memory = -1;
+
+	CHECK(p.fd >= 0);
+	mg_server_service(server); /* accept */
+	exchange(p.fd, &request, reply, &memory);
+	if (reply->type == MG_MSG_ACCEPT) {
+		struct stat st = {0};
+		void *mapping;
+
+		CHECK(memory >= 0 && fstat(memory, &st) == 0);
+		if (memory < 0 || st.st_size <= 0)
+			return p;
+		mapping = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE,
+			       MAP_SHARED, memory, 0);
+		CHECK(mapping != MAP_FAILED);
+		p.ring = mg_ring_attach(mapping, (size_t)st.st_size);
+		CHECK(p.ring != NULL);
+		snprintf(p.id, sizeof(p.id), "%s", reply->u.accept.id);
+		close(memory);
+	}
+	return p;
+}
+
+static void feed(player *p, int16_t value)
+{
+	int16_t frames[2 * PERIOD];
+
+	for (size_t i = 0; i < 2 * (size_t)PERIOD; i++)
+		frames[i] = value;
+	CHECK(mg_ring_write(p->ring, frames, PERIOD) == PERIOD);
+}
+
+static void set(int fd, const char *id, int percent, int muted)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_SET};
+	mg_msg reply;
+	int memory;
+
+	snprintf(request.u.set.id, sizeof(request.u.set.id), "%s", id);
+	request.u.set.percent = percent;
+	request.u.set.muted = muted;
+	exchange(fd, &request, &reply, &memory);
+	CHECK(reply.type == MG_MSG_OK);
+}
+
+static void feed_both(player *a, player *b, int16_t out[2 * PERIOD])
+{
+	feed(a, 10000);
+	feed(b, 20000);
+	mg_server_mix(server, out, PERIOD);
+}
+
+int main(void)
+{
+	char dir[] = "/tmp/mg_server_XXXXXX";
+	char path[256];
+	char comm[32] = "";
+	char expected[MG_PROTO_ID_MAX];
+	int16_t out[2 * PERIOD];
+	mg_msg reply;
+	mg_msg tick;
+	mg_msg ask = {.version = MG_PROTO_VERSION, .type = MG_MSG_LIST};
+	int memory;
+	int control;
+	int listener;
+	FILE *f;
+	player a;
+	player b;
+	player bad;
+	player c;
+	unsigned int before;
+	int expect;
+
+	if (!mkdtemp(dir))
+		return 1;
+	snprintf(path, sizeof(path), "%s/daemon.sock", dir);
+	listener = mg_proto_listen(path);
+	CHECK(listener >= 0);
+	server = mg_server_create(listener);
+	f = fopen("/proc/self/comm", "r");
+	CHECK(f && fgets(comm, sizeof(comm), f));
+	if (f)
+		fclose(f);
+	if (strchr(comm, '\n'))
+		*strchr(comm, '\n') = '\0';
+
+	/* Two players get generated ids from the process name. */
+	a = connect_player(path, 4800, &reply);
+	b = connect_player(path, 4800, &reply);
+	snprintf(expected, sizeof(expected), "%s-1", comm);
+	CHECK(strcmp(a.id, expected) == 0);
+	snprintf(expected, sizeof(expected), "%s-2", comm);
+	CHECK(strcmp(b.id, expected) == 0);
+
+	/* Bad ring sizes are refused. */
+	bad = connect_player(path, 16, &reply);
+	CHECK(reply.type == MG_MSG_REFUSE && reply.u.refuse.error == EINVAL);
+	close(bad.fd);
+
+	/* Players that did not start are not mixed; running ones are summed. */
+	feed_both(&a, &b, out);
+	CHECK(out[0] == 0 && mg_server_running(server) == 0);
+	atomic_store(&a.ring->running, 1);
+	atomic_store(&b.ring->running, 1);
+	CHECK(mg_server_running(server) == 2);
+	mg_server_mix(server, out, PERIOD);
+	CHECK(out[10] == 30000 && out[11] == 30000);
+	CHECK(mg_proto_recv(a.fd, &tick, &memory) == 0 &&
+	      tick.type == MG_MSG_TICK);
+
+	/* The controller sets volumes and mutes by id. */
+	control = mg_proto_connect(path);
+	CHECK(control >= 0);
+	mg_server_service(server);
+	set(control, b.id, 50, -1);
+	feed_both(&a, &b, out); /* the gain ramps during this period */
+	feed_both(&a, &b, out);
+	expect = 10000 + (int)(20000 * (double)mg_gain_from_percent(50) /
+			       MG_GAIN_UNITY);
+	CHECK(abs(out[100] - expect) <= 2);
+	set(control, a.id, -1, 1);
+	feed_both(&a, &b, out);
+	feed_both(&a, &b, out);
+	CHECK(abs(out[100] - (expect - 10000)) <= 2);
+	{
+		mg_msg unknown = {.version = MG_PROTO_VERSION,
+				  .type = MG_MSG_SET,
+				  .u.set = {"nobody-1", 10, -1}};
+
+		exchange(control, &unknown, &reply, &memory);
+		CHECK(reply.type == MG_MSG_REFUSE &&
+		      reply.u.refuse.error == ENOENT);
+	}
+
+	/* LIST reports every player, its volume, mute and level, and the mix.
+	 */
+	mg_server_set_output_open(server, true);
+	exchange(control, &ask, &reply, &memory);
+	CHECK(reply.type == MG_MSG_STATE && reply.u.state.count == 2);
+	CHECK(reply.u.state.output_open == 1);
+	CHECK(strcmp(reply.u.state.clients[0].id, a.id) == 0);
+	CHECK(reply.u.state.clients[0].muted == 1);
+	CHECK(reply.u.state.clients[0].percent == 100);
+	CHECK(reply.u.state.clients[1].percent == 50);
+	CHECK(reply.u.state.clients[1].muted == 0);
+	CHECK(reply.u.state.clients[1].pid == getpid());
+	CHECK(reply.u.state.clients[1].peak_db > -60);
+	CHECK(reply.u.state.rms_db > -60 && !reply.u.state.clipped);
+	/* levels restart after each LIST */
+	exchange(control, &ask, &reply, &memory);
+	CHECK(reply.u.state.rms_db == -60);
+
+	/* A running player that starves counts an underrun and adds silence. */
+	before = atomic_load(&a.ring->underruns);
+	mg_server_mix(server, out, PERIOD);
+	CHECK(atomic_load(&a.ring->underruns) == before + 1 && out[0] == 0);
+
+	/* A player that leaves frees its id; the next one gets it back with
+	 * its settings. */
+	{
+		char gone[MG_PROTO_ID_MAX];
+
+		snprintf(gone, sizeof(gone), "%s", b.id);
+		close(b.fd);
+		mg_server_service(server);
+		exchange(control, &ask, &reply, &memory);
+		CHECK(reply.u.state.count == 1);
+		c = connect_player(path, 4800, &reply);
+		CHECK(strcmp(c.id, gone) == 0);
+		exchange(control, &ask, &reply, &memory);
+		for (unsigned int i = 0; i < reply.u.state.count; i++)
+			if (strcmp(reply.u.state.clients[i].id, gone) == 0)
+				CHECK(reply.u.state.clients[i].percent == 50);
+	}
+
+	/* No more than MG_PROTO_CLIENTS_MAX players. */
+	{
+		player many[MG_PROTO_CLIENTS_MAX];
+		unsigned int accepted = 2; /* a and c */
+		player extra;
+
+		for (unsigned int i = 0; accepted < MG_PROTO_CLIENTS_MAX;
+		     i++, accepted++) {
+			many[i] = connect_player(path, 512, &reply);
+			CHECK(reply.type == MG_MSG_ACCEPT && many[i].ring);
+		}
+		extra = connect_player(path, 512, &reply);
+		CHECK(reply.type == MG_MSG_REFUSE &&
+		      reply.u.refuse.error == EBUSY);
+		/* A peer sending garbage is ignored; one that leaves is
+		 * dropped. */
+		CHECK(write(extra.fd, "x", 1) == 1);
+		mg_server_service(server);
+		close(extra.fd);
+	}
+	close(control);
+	mg_server_service(server);
+	mg_server_destroy(server);
+	unlink(path);
+	rmdir(dir);
+	return check_finish(
+	    "server: ids, mixing, control, levels, memory and limits");
+}

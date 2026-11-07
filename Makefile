@@ -24,10 +24,11 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
+	$(BUILD)/test_server
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -50,6 +51,12 @@ $(BUILD)/test_engine: tests/test_engine.c src/engine.c include/mixer_gpd/engine.
 $(BUILD)/test_proto: tests/test_proto.c src/proto.c include/mixer_gpd/proto.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_proto.c src/proto.c
+
+SERVER_SOURCES := src/server.c src/proto.c src/ring.c src/engine.c
+
+$(BUILD)/test_server: tests/test_server.c $(SERVER_SOURCES) include/mixer_gpd/server.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_server.c $(SERVER_SOURCES) -lm
 
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
