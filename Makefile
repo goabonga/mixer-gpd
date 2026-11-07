@@ -7,6 +7,7 @@ WERROR  ?= -Werror
 CFLAGS  += -std=c17 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 CPPFLAGS += -D_GNU_SOURCE
 PREFIX  ?= /usr/local
+PKG_CONFIG ?= pkg-config
 SANITIZE ?= address,undefined
 # -fno-pie -no-pie: on linux-hardened a PIE lands inside the ASan shadow range.
 SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all)
@@ -15,20 +16,30 @@ BUILD   := build
 
 .PHONY: all help test format format-check lint clean install
 
-all: $(BUILD)/mixer ## Build everything (default target).
+all: $(BUILD)/mixer $(BUILD)/mixer-daemon ## Build everything (default target).
 
 $(BUILD)/mixer: src/main.c include/mixer_gpd/version.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ src/main.c
+
+ALSA_CFLAGS := $(shell $(PKG_CONFIG) --cflags alsa)
+ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
+
+DAEMON_SOURCES := src/daemon.c src/server.c src/proto.c src/ring.c src/engine.c
+
+$(BUILD)/mixer-daemon: $(DAEMON_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -o $@ \
+		$(DAEMON_SOURCES) $(ALSA_LIBS) -lm
 
 $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
 	$(BUILD)/test_server
+	MIXER_DAEMON_BIN=$(BUILD)/mixer-daemon $(BUILD)/test_daemon
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -42,7 +53,7 @@ format-check: ## Fail when a source is not formatted.
 	clang-format --dry-run -Werror $(SOURCES)
 
 lint: ## Run clang-tidy on the sources.
-	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) -std=c17 -Iinclude
+	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) -std=c17 -Iinclude
 
 $(BUILD)/test_engine: tests/test_engine.c src/engine.c include/mixer_gpd/engine.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -58,8 +69,13 @@ $(BUILD)/test_server: tests/test_server.c $(SERVER_SOURCES) include/mixer_gpd/se
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_server.c $(SERVER_SOURCES) -lm
 
+$(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c include/mixer_gpd/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_daemon.c src/proto.c src/ring.c
+
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
+	install -Dm755 $(BUILD)/mixer-daemon $(DESTDIR)$(PREFIX)/bin/mixer-daemon
 
 clean: ## Remove the build directory.
 	rm -rf $(BUILD)
@@ -74,6 +90,7 @@ help: ## Show the targets and the build options.
 		'WERROR' 'Flag turning the warnings into errors (default: -Werror; empty disables it).' \
 		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
 		'LDFLAGS' 'Linker flags.' \
+		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
 		'DESTDIR' 'Installation staging directory.' \
 		'SANITIZE' 'Test sanitizers (default: address,undefined; empty disables them).'
