@@ -30,8 +30,8 @@ static void *produce(void *unused)
 
 	(void)unused;
 	while (sent < TOTAL) {
-		pair[0] = (int16_t)(sent & 0x7fff);
-		pair[1] = (int16_t)-(int16_t)(sent & 0x7fff);
+		pair[0] = (int16_t)(sent % 0x8000u);
+		pair[1] = (int16_t)-pair[0];
 		if (mg_ring_write(shared, pair, 1))
 			sent++;
 	}
@@ -83,10 +83,9 @@ static void test_threads(void)
 	while (received < TOTAL) {
 		uint32_t n = mg_ring_read(shared, pair, 8);
 
-		for (uint32_t i = 0; i < n; i++, received++) {
-			CHECK(pair[2 * i] == (int16_t)(received & 0x7fff));
-			CHECK(pair[2 * i + 1] ==
-			      (int16_t)-(int16_t)(received & 0x7fff));
+		for (size_t i = 0; i < n; i++, received++) {
+			CHECK(pair[2 * i] == (int16_t)(received % 0x8000u));
+			CHECK(pair[2 * i + 1] == -pair[2 * i]);
 		}
 	}
 	pthread_join(thread, NULL);

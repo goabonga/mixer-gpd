@@ -10,9 +10,10 @@ PREFIX  ?= /usr/local
 SANITIZE ?= address,undefined
 # -fno-pie -no-pie: on linux-hardened a PIE lands inside the ASan shadow range.
 SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all)
+SOURCES := $(wildcard src/*.c include/mixer_gpd/*.h tests/*.c)
 BUILD   := build
 
-.PHONY: all test clean install
+.PHONY: all test format format-check lint clean install
 
 all: $(BUILD)/mixer
 
@@ -30,6 +31,15 @@ $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BU
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ \
 		tests/test_ring.c src/ring.c -pthread
+
+format:
+	clang-format -i $(SOURCES)
+
+format-check:
+	clang-format --dry-run -Werror $(SOURCES)
+
+lint:
+	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) -std=c17 -Iinclude
 
 install: all
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
