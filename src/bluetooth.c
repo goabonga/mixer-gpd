@@ -30,6 +30,7 @@ struct mg_bt {
 	size_t pending_count;
 	mg_bt_device devices[MG_BT_DEVICES_MAX]; /* last complete snapshot */
 	size_t count;
+	bool synced; /* a complete snapshot arrived on this connection */
 };
 
 uint64_t mg_bt_now(void)
@@ -87,6 +88,11 @@ void mg_bt_destroy(mg_bt *bt)
 bool mg_bt_connected(const mg_bt *bt)
 {
 	return bt->fd >= 0;
+}
+
+bool mg_bt_synced(const mg_bt *bt)
+{
+	return bt->synced;
 }
 
 int mg_bt_descriptor(const mg_bt *bt)
@@ -189,6 +195,7 @@ static void handle_line(mg_bt *bt, char *line)
 		       bt->pending_count * sizeof(*bt->devices));
 		bt->count = bt->pending_count;
 		bt->pending_count = 0;
+		bt->synced = true;
 	}
 }
 
@@ -219,6 +226,7 @@ static void drop(mg_bt *bt, uint64_t now)
 	bt->skipping = false;
 	bt->pending_count = 0;
 	bt->count = 0;
+	bt->synced = false;
 	bt->retry_at = now + MG_BT_RETRY_MS;
 }
 
@@ -308,4 +316,11 @@ int mg_bt_connect_device(mg_bt *bt, const char *addr)
 int mg_bt_disconnect_device(mg_bt *bt, const char *addr)
 {
 	return command(bt, "disconnect", addr, -1);
+}
+
+void mg_bt_note_volume(mg_bt *bt, const char *addr, int percent)
+{
+	for (size_t i = 0; i < bt->count; i++)
+		if (!strcasecmp(bt->devices[i].addr, addr))
+			bt->devices[i].volume = percent;
 }

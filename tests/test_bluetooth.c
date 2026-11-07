@@ -297,6 +297,46 @@ static void test_tolerance(void)
 	fake_stop(&server);
 }
 
+static void test_sync_and_local_volume(void)
+{
+	mg_bt *bt = mg_bt_create(server.path);
+	uint64_t now = 0;
+
+	fake_start(&server);
+	CHECK(!mg_bt_synced(bt));
+	mg_bt_poll(bt, now);
+	CHECK(fake_accept(&server));
+	settle(bt, &now);
+	CHECK(mg_bt_connected(bt) && !mg_bt_synced(bt));
+
+	/* Not synced before "end", even with devices on the way. */
+	fake_send(&server, "state\t0\naudio\t" A1 "\tready\t40\tHeadset\n");
+	settle(bt, &now);
+	CHECK(!mg_bt_synced(bt) && mg_bt_count(bt) == 0);
+	fake_send(&server, "end\n");
+	settle(bt, &now);
+	CHECK(mg_bt_synced(bt) && mg_bt_count(bt) == 1);
+
+	/* A volume just sent shows at once, and the next snapshot has the last
+	 * word. */
+	mg_bt_note_volume(bt, "01020304050601", 65);
+	CHECK(mg_bt_device_at(bt, 0)->volume == 65);
+	mg_bt_note_volume(bt, "AABBCCDDEEFF01",
+			  1); /* unknown device: ignored */
+	CHECK(mg_bt_device_at(bt, 0)->volume == 65);
+	fake_send(&server,
+		  "state\t0\naudio\t" A1 "\tready\t60\tHeadset\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_device_at(bt, 0)->volume == 60);
+
+	/* Losing the daemon loses the synchronisation. */
+	fake_stop(&server);
+	now += 10;
+	settle(bt, &now);
+	CHECK(!mg_bt_connected(bt) && !mg_bt_synced(bt));
+	mg_bt_destroy(bt);
+}
+
 static void test_limit(void)
 {
 	mg_bt *bt = mg_bt_create(server.path);
@@ -453,6 +493,7 @@ int main(void)
 	test_absent();
 	test_no_path();
 	test_snapshot();
+	test_sync_and_local_volume();
 	test_tolerance();
 	test_limit();
 	test_truncated();

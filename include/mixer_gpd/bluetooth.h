@@ -60,6 +60,9 @@ bool mg_bt_poll(mg_bt *bt, uint64_t now);
 
 bool mg_bt_connected(const mg_bt *bt);
 
+/* True once a complete snapshot arrived on the current connection. */
+bool mg_bt_synced(const mg_bt *bt);
+
 /* The socket to wait on for input, or -1 when not connected. */
 int mg_bt_descriptor(const mg_bt *bt);
 
@@ -76,5 +79,11 @@ const mg_bt_device *mg_bt_find(const mg_bt *bt, const char *addr);
 int mg_bt_volume(mg_bt *bt, const char *addr, int percent);
 int mg_bt_connect_device(mg_bt *bt, const char *addr);
 int mg_bt_disconnect_device(mg_bt *bt, const char *addr);
+
+/*
+ * Shows percent as the volume of a device until the next snapshot, for a
+ * volume just sent that the daemon has not reported yet.
+ */
+void mg_bt_note_volume(mg_bt *bt, const char *addr, int percent);
 
 #endif /* MIXER_GPD_BLUETOOTH_H */
