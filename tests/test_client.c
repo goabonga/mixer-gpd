@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+#include "check.h"
+#include "mixer_gpd/client.h"
+#include "mixer_gpd/ring.h"
+#include "mixer_gpd/server.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+static mg_server *server;
+static atomic_bool stopping;
+
+static void nap(long ms)
+{
+	struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+
+	nanosleep(&t, NULL);
+}
+
+static void *serve(void *unused)
+{
+	int16_t block[2 * 480];
+
+	(void)unused;
+	while (!atomic_load(&stopping)) {
+		mg_server_service(server);
+		mg_server_mix(server, block, 480);
+		nap(5);
+	}
+	return NULL;
+}
+
+static void start_server(const char *path, pthread_t *thread)
+{
+	int listener = mg_proto_listen(path);
+
+	CHECK(listener >= 0);
+	server = mg_server_create(listener);
+	atomic_store(&stopping, false);
+	CHECK(pthread_create(thread, NULL, serve, NULL) == 0);
+}
+
+static void stop_server(pthread_t thread)
+{
+	atomic_store(&stopping, true);
+	pthread_join(thread, NULL);
+	mg_server_destroy(server);
+}
+
+/* A running player producing sound; returns its ring. */
+static mg_ring *start_player(const char *path, int *fd, mg_msg *reply)
+{
+	mg_msg play = {
+	    .version = MG_PROTO_VERSION, .type = MG_MSG_PLAY, .u.play = {2048}};
+	int memory = -1;
+	void *mapping;
+	mg_ring *ring;
+	int16_t frames[2 * 256];
+
+	*fd = mg_proto_connect(path);
+	CHECK(*fd >= 0);
+	CHECK(mg_proto_send(*fd, &play, -1) == 0);
+	CHECK(mg_proto_recv(*fd, reply, &memory) == 0);
+	CHECK(reply->type == MG_MSG_ACCEPT && memory >= 0);
+	mapping = mmap(NULL, mg_ring_bytes(2048), PROT_READ | PROT_WRITE,
+		       MAP_SHARED, memory, 0);
+	CHECK(mapping != MAP_FAILED);
+	ring = mg_ring_attach(mapping, mg_ring_bytes(2048));
+	CHECK(ring != NULL);
+	if (!ring)
+		return NULL;
+	for (size_t i = 0; i < 512; i++)
+		frames[i] = 12000;
+	atomic_store(&ring->running, 1);
+	for (int i = 0; i < 20; i++) {
+		mg_ring_write(ring, frames, 256);
+		nap(10);
+	}
+	return ring;
+}
+
+int main(void)
+{
+	char dir[] = "/tmp/mg_client_XXXXXX";
+	char path[256];
+	mg_daemon_state state;
+	mg_client *client;
+	mg_msg reply;
+	pthread_t thread;
+	char id[MG_PROTO_ID_MAX];
+	int player = -1;
+
+	if (!mkdtemp(dir))
+		return 1;
+	snprintf(path, sizeof(path), "%s/daemon.sock", dir);
+
+	/* Without a daemon the client reports it and does not hammer it. */
+	client = mg_client_create(path);
+	CHECK(client != NULL);
+	CHECK(mg_client_state(client, &state) == -ENOTCONN);
+	CHECK(mg_client_set(client, "x-1", 10, -1) == -ENOTCONN);
+	start_server(path, &thread);
+	/* retry only after a second */
+	CHECK(mg_client_state(client, &state) == -ENOTCONN);
+	nap(1100);
+	CHECK(mg_client_state(client, &state) == 0);
+	CHECK(state.count == 0 && !state.output_open);
+
+	/* A player appears with its id; the client sets its volume and mute. */
+	CHECK(start_player(path, &player, &reply) != NULL);
+	CHECK(mg_client_state(client, &state) == 0 && state.count == 1);
+	snprintf(id, sizeof(id), "%s", state.clients[0].id);
+	CHECK(strcmp(id, reply.u.accept.id) == 0);
+	CHECK(state.clients[0].percent == 100 && !state.clients[0].muted);
+	CHECK(state.clients[0].pid == getpid());
+	CHECK(state.clients[0].peak_db > -20 && state.peak_db > -20);
+	CHECK(mg_client_set(client, id, 40, -1) == 0);
+	CHECK(mg_client_set(client, id, -1, 1) == 0);
+	CHECK(mg_client_state(client, &state) == 0);
+	CHECK(state.clients[0].percent == 40 && state.clients[0].muted == 1);
+	CHECK(mg_client_set(client, "nobody-9", 10, -1) == -ENOENT);
+
+	/* A daemon that goes away is noticed; the client reconnects when it is
+	 * back. */
+	stop_server(thread);
+	CHECK(mg_client_state(client, &state) < 0);
+	unlink(path);
+	start_server(path, &thread);
+	nap(1100);
+	CHECK(mg_client_state(client, &state) == 0 && state.count == 0);
+	stop_server(thread);
+	mg_client_destroy(client);
+	mg_client_destroy(NULL);
+	close(player);
+	unlink(path);
+	rmdir(dir);
+	return check_finish("client: state, volume and mute by id, missing "
+			    "daemon, reconnection");
+}

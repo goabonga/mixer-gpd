@@ -42,13 +42,14 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
 	$(BUILD)/test_server
 	MIXER_DAEMON_BIN=$(BUILD)/mixer-daemon $(BUILD)/test_daemon
 	$(BUILD)/test_plugin $(abspath $(BUILD)/$(PLUGIN))
+	$(BUILD)/test_client
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -85,6 +86,10 @@ $(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c include/mixer_g
 $(BUILD)/test_plugin: tests/test_plugin.c $(SERVER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_plugin.c $(SERVER_SOURCES) $(ALSA_LIBS) -lm -pthread
+
+$(BUILD)/test_client: tests/test_client.c src/client.c $(SERVER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_client.c src/client.c $(SERVER_SOURCES) -lm -pthread
 
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
