@@ -7,6 +7,7 @@ WERROR  ?= -Werror
 CFLAGS  += -std=c17 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 CPPFLAGS += -D_GNU_SOURCE
 PREFIX  ?= /usr/local
+SYSCONFDIR ?= /etc
 PKG_CONFIG ?= pkg-config
 PYTHON ?= python3
 SANITIZE ?= address,undefined
@@ -64,7 +65,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
@@ -78,6 +79,8 @@ test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_
 	$(BUILD)/test_meter
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_cli.py
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_ui.py
+	$(BUILD)/test_routing
+	MIXER_DAEMON_BIN=$(BUILD)/mixer-daemon MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_units.py
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
@@ -140,10 +143,25 @@ $(BUILD)/test_meter: tests/test_meter.c src/meter.c include/mixer_gpd/*.h | $(BU
 		$(LDFLAGS) -Wl,--wrap=snd_pcm_start,--wrap=snd_pcm_readi -o $@ \
 		tests/test_meter.c src/meter.c $(ALSA_LIBS) -lm -pthread
 
+$(BUILD)/test_routing: tests/test_routing.c routing/99-mixer.conf | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_routing.c $(ALSA_LIBS)
+
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
 	install -Dm755 $(BUILD)/mixer-daemon $(DESTDIR)$(PREFIX)/bin/mixer-daemon
 	install -Dm755 $(BUILD)/$(PLUGIN) $(DESTDIR)$(ALSA_PLUGIN_DIR)/$(PLUGIN)
+	install -Dm644 routing/mixer-daemon.socket $(DESTDIR)$(PREFIX)/lib/systemd/system/mixer-daemon.socket
+	install -Dm644 routing/mixer-daemon.service $(DESTDIR)$(PREFIX)/lib/systemd/system/mixer-daemon.service
+	install -Dm644 routing/mixer-state.service $(DESTDIR)$(PREFIX)/lib/systemd/system/mixer-state.service
+	install -Dm644 sysusers/mixer.conf $(DESTDIR)$(PREFIX)/lib/sysusers.d/mixer.conf
+	install -Dm644 routing/99-mixer.conf $(DESTDIR)$(SYSCONFDIR)/alsa/conf.d/99-mixer.conf
+ifeq ($(DESTDIR),)
+	# Create the user of the daemon and load the units at once; a failure
+	# (no systemd, not root) only means these steps are left to the user.
+	-systemd-sysusers $(PREFIX)/lib/sysusers.d/mixer.conf
+	-systemctl daemon-reload
+endif
 
 clean: ## Remove the build directory.
 	rm -rf $(BUILD)
@@ -161,6 +179,7 @@ help: ## Show the targets and the build options.
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
 		'CTUI_DIR' 'ctui checkout built when no ctui is installed (default: ../ctui).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
+		'SYSCONFDIR' 'Configuration directory (default: /etc).' \
 		'ALSA_PLUGIN_DIR' 'Directory of the ALSA plugin (default: PREFIX/lib/alsa-lib).' \
 		'DESTDIR' 'Installation staging directory.' \
 		'PYTHON' 'Python 3 executable of the command tests (default: python3).' \

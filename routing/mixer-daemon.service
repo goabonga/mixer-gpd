@@ -1,0 +1,13 @@
+[Unit]
+Description=Mixer daemon
+Requires=mixer-daemon.socket
+After=mixer-daemon.socket
+
+[Service]
+User=mixer
+SupplementaryGroups=audio
+ExecStart=/usr/bin/mixer-daemon
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectHome=yes

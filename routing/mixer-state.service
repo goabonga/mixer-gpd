@@ -1,0 +1,17 @@
+[Unit]
+Description=Restore and save the sound card state
+ConditionPathExistsGlob=/dev/snd/control*
+Before=sound.target gpd-hotkeysd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StateDirectory=mixer
+ExecStartPre=-/usr/bin/sh -c 'for i in $(seq 100); do grep -qx chtrt5645 /proc/asound/card*/id && exit 0; sleep 0.2; done'
+ExecStart=-/usr/bin/mixer --restore /var/lib/mixer/chtrt5645.state
+ExecStop=-/usr/bin/mixer --store /var/lib/mixer/chtrt5645.state
+NoNewPrivileges=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=sound.target
