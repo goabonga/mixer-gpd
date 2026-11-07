@@ -99,6 +99,75 @@ PCM alone cannot be monitored). Without either it says why OUT is unavailable.
 `--no-meters` disables the capture and `--audio-info` prints the resolved sources
 without opening any hardware.
 
+## Mixing per application
+
+Applications playing on the ALSA `default` PCM go through `mixer-daemon`, which
+opens the card, mixes their streams and applies a volume and a mute to each:
+
+```
+application -> default -> plug -> mixer plugin --(shared memory)--> mixer-daemon -> card
+mixer <--socket--> mixer-daemon (list, volume, mute, OUT level)
+```
+
+- The `mixer` plugin connects each stream to the daemon when it is prepared;
+  `plug` converts the rate, channels and format to 48 kHz, S16_LE, stereo.
+- The daemon names each application after its process, `mpg123-1`, `mpg123-2` (the
+  smallest free number). Volume and mute are kept by name while the daemon runs: a
+  stream coming back with the same name finds its settings again.
+- The volume is a gain from -50 dB at 1 % to 0 dB at 100 %, silence at 0, with a
+  ramp against clicks. The daemon opens the card when something plays and releases
+  it two seconds after the last stream: no other program may hold it while playing.
+  If the card cannot be opened it drains the streams at the real rate and retries
+  every second, so applications are never stuck.
+- Speaker and Headphone remain one destination for every stream: the codec has one
+  audio path, chosen by the switches of the mixer. Whoever can open the socket may
+  connect: mode `0660`, group `audio`. The daemon does not resample between
+  applications: `plug` converts upstream; a stream opened on `hw:` bypasses it.
+
+`mixer-daemon` is a system service, run by its own user `mixer` (created by
+`sysusers.d`, member of the group `audio`, which gives it the sound card), so the
+sound works before anybody logs in. The users of the group `audio` connect to its
+socket `/run/mixer/daemon.sock`. Volume and mute belong to the daemon: every user
+shares them. systemd starts it on the first connection:
+
+```bash
+systemctl daemon-reload
+systemctl enable --now mixer-daemon.socket
+```
+
+Without systemd: `mixer-daemon [--device PCM] [--socket PATH] [--period FRAMES]`.
+`make test` exercises the daemon, the plugin loaded by ALSA, the client and the
+units with a sound card replaced by the `null` PCM; the routing and the sound on
+the Pocket itself are not covered by it.
+
+## Card state
+
+`mixer --store FILE` writes every writable control of the card (`hw:chtrt5645` by
+default) as text, one per line: booleans, integers, enumerated items by name (by
+number when ambiguous) and bytes in hexadecimal. `--restore FILE` puts them back
+in the order of the file. A control that vanished or refuses the value is
+reported and skipped; a missing file changes nothing and succeeds, so that the first
+boot does not fail. Volatile and read-only controls are not written, and the file
+is replaced atomically. The format is not that of `asound.state`.
+
+`mixer-state.service` (a system unit) restores
+`/var/lib/mixer/chtrt5645.state` when `sound.target` starts, before
+`gpd-hotkeysd`, and saves it at shutdown:
+
+```bash
+sudo systemctl mask alsa-restore.service        # one unit manages the state
+sudo systemctl enable --now mixer-state.service # creates /var/lib/mixer
+sudo mixer --store /var/lib/mixer/chtrt5645.state
+```
+
+## ALSA configuration
+
+`make install` puts `routing/99-mixer.conf` in
+`$(SYSCONFDIR)/alsa/conf.d` (default `/etc`). It redefines `default`: playback
+goes through the `mixer` plugin, capture stays on a per-user shared `dsnoop`
+of the codec. `~/.asoundrc` or `/etc/asound.conf` can redefine it after. No kernel
+module, `snd-aloop` or `dmix` is involved.
+
 ## Tests
 
 ```bash
