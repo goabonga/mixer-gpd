@@ -20,11 +20,11 @@
 
 typedef struct {
 	_Atomic uint32_t magic;
-	uint32_t frames;	   /* capacity */
-	_Atomic uint32_t running;  /* producer: the stream was started */
+	uint32_t frames;	    /* capacity */
+	_Atomic uint32_t running;   /* producer: the stream was started */
 	_Atomic uint32_t underruns; /* consumer: empty cycles while running */
-	_Atomic uint64_t written;  /* producer: frames written */
-	_Atomic uint64_t consumed; /* consumer: frames read */
+	_Atomic uint64_t written;   /* producer: frames written */
+	_Atomic uint64_t consumed;  /* consumer: frames read */
 } mg_ring;
 
 /* Bytes of shared memory for a ring of frames (header included). */
@@ -36,7 +36,8 @@ mg_ring *mg_ring_init(void *memory, uint32_t frames);
 /* Views memory shared by the other side; NULL if it is not a ring. */
 mg_ring *mg_ring_attach(void *memory, size_t size);
 
-/* Producer: free frames, and append up to frames (returns the number stored). */
+/* Producer: free frames, and append up to frames (returns the number stored).
+ */
 uint32_t mg_ring_space(const mg_ring *ring);
 uint32_t mg_ring_write(mg_ring *ring, const int16_t *source, uint32_t frames);
 

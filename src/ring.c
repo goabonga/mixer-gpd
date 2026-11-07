@@ -34,8 +34,9 @@ mg_ring *mg_ring_attach(void *memory, size_t size)
 {
 	mg_ring *ring = memory;
 
-	if (size < sizeof(*ring) || atomic_load(&ring->magic) != MG_RING_MAGIC ||
-	    !ring->frames || size < mg_ring_bytes(ring->frames))
+	if (size < sizeof(*ring) ||
+	    atomic_load(&ring->magic) != MG_RING_MAGIC || !ring->frames ||
+	    size < mg_ring_bytes(ring->frames))
 		return NULL;
 	return ring;
 }
@@ -43,9 +44,9 @@ mg_ring *mg_ring_attach(void *memory, size_t size)
 uint32_t mg_ring_available(const mg_ring *ring)
 {
 	uint64_t consumed =
-		atomic_load_explicit(&ring->consumed, memory_order_relaxed);
+	    atomic_load_explicit(&ring->consumed, memory_order_relaxed);
 	uint64_t written =
-		atomic_load_explicit(&ring->written, memory_order_acquire);
+	    atomic_load_explicit(&ring->written, memory_order_acquire);
 
 	return (uint32_t)(written - consumed);
 }
@@ -53,9 +54,9 @@ uint32_t mg_ring_available(const mg_ring *ring)
 uint32_t mg_ring_space(const mg_ring *ring)
 {
 	uint64_t written =
-		atomic_load_explicit(&ring->written, memory_order_relaxed);
+	    atomic_load_explicit(&ring->written, memory_order_relaxed);
 	uint64_t consumed =
-		atomic_load_explicit(&ring->consumed, memory_order_acquire);
+	    atomic_load_explicit(&ring->consumed, memory_order_acquire);
 
 	return ring->frames - (uint32_t)(written - consumed);
 }
