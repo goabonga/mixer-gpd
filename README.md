@@ -159,10 +159,25 @@ systemctl daemon-reload
 systemctl enable --now mixer-daemon.socket
 ```
 
-Without systemd: `mixer-daemon [--device PCM] [--socket PATH] [--period FRAMES]`.
+Without systemd: `mixer-daemon [--device PCM] [--bluetooth-device PCM]
+[--no-bluetooth] [--socket PATH] [--period FRAMES]`.
+
+While [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) reports an audio
+device that is ready or playing, the daemon plays the mix on `--bluetooth-device`
+(default `bluetooth_out`, which that project defines) instead of the card, and goes
+back to the card when the device goes, without stopping the applications. A device
+that is still connecting does not count. `bluetooth_out` plays on the device
+connected last; to pick one, define a PCM with its address as bluetooth-gpd shows
+and give it to `--bluetooth-device`. A Bluetooth PCM that cannot be opened leaves
+the sound on the card for five seconds before it is tried again. `--no-bluetooth`
+never looks at the devices. The volumes of the applications and the release of the
+output two seconds after the last stream do not change. The daemon logs `Output: PCM`
+each time the PCM it plays on changes.
+
 `make test` exercises the daemon, the plugin loaded by ALSA, the client and the
-units with a sound card replaced by the `null` PCM; the routing and the sound on
-the Pocket itself are not covered by it.
+units with a sound card replaced by the `null` PCM, and the switching to Bluetooth
+against a fake `bluetooth-daemon`; the routing, the sound on the Pocket itself and
+real headsets are not covered by it.
 
 ## Card state
 
