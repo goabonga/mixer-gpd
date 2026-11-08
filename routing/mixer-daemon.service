@@ -5,7 +5,8 @@ After=mixer-daemon.socket
 
 [Service]
 User=mixer
-SupplementaryGroups=audio
+# bluetooth: the sockets of bluetooth-daemon, to play on its audio devices
+SupplementaryGroups=audio bluetooth
 ExecStart=/usr/bin/mixer-daemon
 Restart=on-failure
 RestartSec=2

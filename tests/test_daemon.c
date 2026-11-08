@@ -5,11 +5,16 @@
 #include "mixer_gpd/proto.h"
 #include "mixer_gpd/ring.h"
 
+#include <errno.h>
 #include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -17,7 +22,7 @@
 #define FRAMES 4800u
 #define CHUNK 2400u
 
-static const char *binary;
+static char binary[512];
 
 static void nap(long ms)
 {
@@ -207,29 +212,303 @@ static void test_inherited(const char *dir)
 	stop(daemon);
 }
 
+/* ---- the output follows the Bluetooth devices ---- */
+
+#define SNAPSHOT_NONE "state\t0\t1\t0\t0\t0\t0\t0\nend\n"
+#define SNAPSHOT_READY                                                         \
+	"state\t0\t1\t0\t0\t0\t0\t0\n"                                         \
+	"audio\t01020304050601\tready\t40\tHeadset\nend\n"
+#define SNAPSHOT_STREAMING                                                     \
+	"state\t0\t1\t0\t0\t0\t0\t0\n"                                         \
+	"audio\t01020304050601\tstreaming\t40\tHeadset\nend\n"
+#define SNAPSHOT_CONNECTING                                                    \
+	"state\t0\t1\t0\t0\t0\t0\t0\n"                                         \
+	"audio\t01020304050601\tconnecting\t-1\tHeadset\nend\n"
+
+/* A fake bluetooth-daemon: the daemon connects, and gets the snapshots sent. */
+typedef struct {
+	int listener;
+	int client;
+	char path[256];
+} fake_bt;
+
+static void bt_open(fake_bt *bt, const char *dir, const char *name)
+{
+	struct sockaddr_un address = {.sun_family = AF_UNIX};
+
+	bt->client = -1;
+	snprintf(bt->path, sizeof(bt->path), "%s/%s", dir, name);
+	unlink(bt->path);
+	memcpy(address.sun_path, bt->path, strlen(bt->path) + 1);
+	bt->listener = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	if (bt->listener < 0) {
+		perror("socket");
+		exit(2);
+	}
+	CHECK(bind(bt->listener, (struct sockaddr *)&address,
+		   sizeof(address)) == 0);
+	CHECK(listen(bt->listener, 4) == 0);
+}
+
+static void bt_close(fake_bt *bt)
+{
+	if (bt->client >= 0)
+		close(bt->client);
+	close(bt->listener);
+	unlink(bt->path);
+}
+
+/* Sends a snapshot to the daemon, once it has connected. */
+static void bt_send(fake_bt *bt, const char *snapshot)
+{
+	for (int i = 0; i < 200 && bt->client < 0; i++) {
+		bt->client = accept4(bt->listener, NULL, NULL, SOCK_CLOEXEC);
+		if (bt->client < 0)
+			nap(20);
+	}
+	CHECK(bt->client >= 0);
+	if (bt->client >= 0)
+		CHECK(write(bt->client, snapshot, strlen(snapshot)) ==
+		      (ssize_t)strlen(snapshot));
+}
+
+/* Starts the daemon on two PCMs that do nothing, its log in a file. */
+static pid_t start_logged(const char *dir, const char *name, const char *socket,
+			  const char *bluetooth_args)
+{
+	char conf[300];
+	char path[300];
+	char log[300];
+	pid_t pid;
+	FILE *f;
+
+	snprintf(conf, sizeof(conf), "%s/alsa.conf", dir);
+	f = fopen(conf, "w");
+	CHECK(f != NULL);
+	if (f) {
+		fputs("pcm.card_out { type null }\npcm.bt_out { type null }\n",
+		      f);
+		fclose(f);
+	}
+	snprintf(path, sizeof(path), "%s/%s.sock", dir, name);
+	snprintf(log, sizeof(log), "%s/%s.log", dir, name);
+	pid = fork();
+	if (pid == 0) {
+		if (!freopen(log, "w", stderr))
+			_exit(126);
+		setenv("ALSA_CONFIG_PATH", conf, 1);
+		setenv("MIXER_BLUETOOTH_SOCKET", socket, 1);
+		/* NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint) */
+		execl(binary, binary, "--socket", path, "--device", "card_out",
+		      "--bluetooth-device", bluetooth_args, "--period", "64",
+		      (char *)NULL);
+		_exit(127);
+	}
+	wait_for_socket(path);
+	return pid;
+}
+
+/* How many lines of the log of a daemon are exactly line. */
+static int log_lines(const char *dir, const char *name, const char *line)
+{
+	char path[300];
+	char text[256];
+	int count = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s.log", dir, name);
+	f = fopen(path, "r");
+	if (!f)
+		return 0;
+	while (fgets(text, sizeof(text), f))
+		count += strncmp(text, line, strlen(line)) == 0 &&
+			 text[strlen(line)] == '\n';
+	fclose(f);
+	return count;
+}
+
+static bool wait_for_log(const char *dir, const char *name, const char *line,
+			 int count)
+{
+	for (int i = 0; i < 150; i++) {
+		if (log_lines(dir, name, line) >= count)
+			return true;
+		nap(20);
+	}
+	return false;
+}
+
+/* Starts a player on the daemon and keeps it running. */
+static mg_ring *start_player(const char *dir, const char *name, int *player)
+{
+	static int16_t audio[2 * CHUNK];
+	char path[300];
+	mg_ring *ring;
+
+	snprintf(path, sizeof(path), "%s/%s.sock", dir, name);
+	ring = play(path, player);
+	CHECK(ring != NULL);
+	if (!ring)
+		return NULL;
+	for (size_t i = 0; i < 2 * (size_t)CHUNK; i++)
+		audio[i] = 8000;
+	CHECK(mg_ring_write(ring, audio, CHUNK) == CHUNK);
+	atomic_store(&ring->running, 1);
+	return ring;
+}
+
+/* The daemon plays on the card, moves to the Bluetooth PCM when a device is
+ * ready, and back when it goes, without the player noticing. */
+static void test_switch(const char *dir)
+{
+	fake_bt bt;
+	mg_ring *ring;
+	int player;
+	int control;
+	char path[300];
+	pid_t daemon;
+
+	bt_open(&bt, dir, "bt-switch.sock");
+	daemon = start_logged(dir, "switch", bt.path, "bt_out");
+	bt_send(&bt, SNAPSHOT_NONE);
+	ring = start_player(dir, "switch", &player);
+	snprintf(path, sizeof(path), "%s/switch.sock", dir);
+	control = mg_proto_connect(path);
+	CHECK(control >= 0);
+	if (!ring || control < 0)
+		return;
+	CHECK(wait_for_log(dir, "switch", "Output: card_out", 1));
+	CHECK(list(control).u.state.output_open == 1);
+
+	/* a device that is only connecting is not played on yet */
+	bt_send(&bt, SNAPSHOT_CONNECTING);
+	nap(300);
+	CHECK(log_lines(dir, "switch", "Output: bt_out") == 0);
+
+	bt_send(&bt, SNAPSHOT_READY);
+	CHECK(wait_for_log(dir, "switch", "Output: bt_out", 1));
+	CHECK(list(control).u.state.output_open == 1);
+	bt_send(&bt, SNAPSHOT_STREAMING); /* the same device, no change */
+	nap(300);
+	CHECK(log_lines(dir, "switch", "Output: bt_out") == 1);
+
+	bt_send(&bt, SNAPSHOT_NONE);
+	CHECK(wait_for_log(dir, "switch", "Output: card_out", 2));
+	CHECK(list(control).u.state.output_open == 1);
+
+	bt_send(&bt, SNAPSHOT_READY);
+	CHECK(wait_for_log(dir, "switch", "Output: bt_out", 2));
+
+	/* the daemon of the devices goes away: back to the card */
+	close(bt.client);
+	bt.client = -1;
+	CHECK(wait_for_log(dir, "switch", "Output: card_out", 3));
+	atomic_store(&ring->running, 0);
+	stop(daemon);
+	bt_close(&bt);
+}
+
+/* A Bluetooth PCM that cannot be opened leaves the sound on the card. */
+static void test_fallback(const char *dir)
+{
+	fake_bt bt;
+	mg_ring *ring;
+	int player;
+	pid_t daemon;
+
+	bt_open(&bt, dir, "bt-fallback.sock");
+	daemon = start_logged(dir, "fallback", bt.path, "no_such_pcm");
+	bt_send(&bt, SNAPSHOT_READY);
+	ring = start_player(dir, "fallback", &player);
+	if (ring) {
+		CHECK(wait_for_log(dir, "fallback", "Output: card_out", 1));
+		CHECK(log_lines(dir, "fallback", "Output: no_such_pcm") == 0);
+		atomic_store(&ring->running, 0);
+	}
+	stop(daemon);
+	bt_close(&bt);
+}
+
+/* With --no-bluetooth the devices are never looked at. */
+static void test_no_bluetooth(const char *dir)
+{
+	fake_bt bt;
+	mg_ring *ring;
+	int player;
+	char conf[300];
+	char path[300];
+	char log[300];
+	pid_t daemon;
+
+	bt_open(&bt, dir, "bt-off.sock");
+	snprintf(conf, sizeof(conf), "%s/alsa.conf", dir);
+	snprintf(path, sizeof(path), "%s/off.sock", dir);
+	snprintf(log, sizeof(log), "%s/off.log", dir);
+	daemon = fork();
+	if (daemon == 0) {
+		if (!freopen(log, "w", stderr))
+			_exit(126);
+		setenv("ALSA_CONFIG_PATH", conf, 1);
+		setenv("MIXER_BLUETOOTH_SOCKET", bt.path, 1);
+		/* NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint) */
+		execl(binary, binary, "--socket", path, "--device", "card_out",
+		      "--bluetooth-device", "bt_out", "--no-bluetooth",
+		      "--period", "64", (char *)NULL);
+		_exit(127);
+	}
+	wait_for_socket(path);
+	ring = start_player(dir, "off", &player);
+	if (ring) {
+		CHECK(wait_for_log(dir, "off", "Output: card_out", 1));
+		/* nothing connected to the fake daemon, and it is not waited
+		 * for */
+		nap(1300);
+		CHECK(accept4(bt.listener, NULL, NULL, SOCK_CLOEXEC) < 0 &&
+		      errno == EAGAIN);
+		atomic_store(&ring->running, 0);
+	}
+	stop(daemon);
+	bt_close(&bt);
+}
+
 static void remove_sockets(const char *dir)
 {
-	static const char *const names[] = {"mixd", "broken", "inherited"};
+	static const char *const names[] = {"mixd",   "broken",	  "inherited",
+					    "switch", "fallback", "off"};
 	char path[256];
 
 	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
 		snprintf(path, sizeof(path), "%s/%s.sock", dir, names[i]);
 		unlink(path);
+		snprintf(path, sizeof(path), "%s/%s.log", dir, names[i]);
+		unlink(path);
 	}
+	snprintf(path, sizeof(path), "%s/alsa.conf", dir);
+	unlink(path);
 	rmdir(dir);
 }
 
 int main(void)
 {
 	char dir[] = "/tmp/mg_mixd_XXXXXX";
+	char absent[300];
 
-	binary = getenv("MIXER_DAEMON_BIN");
-	if (!binary || !mkdtemp(dir))
+	const char *given = getenv("MIXER_DAEMON_BIN");
+
+	/* a copy: setenv below may invalidate what getenv returned */
+	if (!given || strlen(given) >= sizeof(binary) || !mkdtemp(dir))
 		return 2;
+	memcpy(binary, given, strlen(given) + 1);
+	/* the tests never talk to the bluetooth-daemon of the machine */
+	snprintf(absent, sizeof(absent), "%s/absent.sock", dir);
+	setenv("MIXER_BLUETOOTH_SOCKET", absent, 1);
 	test_output(dir);
 	test_no_card(dir);
 	test_inherited(dir);
+	test_switch(dir);
+	test_fallback(dir);
+	test_no_bluetooth(dir);
 	remove_sockets(dir);
 	return check_finish("mixer-daemon: output opened and released, no-card "
-			    "draining, inherited socket");
+			    "draining, inherited socket, bluetooth switching");
 }

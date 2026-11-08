@@ -3,6 +3,7 @@
 
 /* mixer-daemon: mixes the players of the ALSA plugin into the sound card. */
 
+#include "mixer_gpd/bluetooth.h"
 #include "mixer_gpd/proto.h"
 #include "mixer_gpd/server.h"
 #include "mixer_gpd/version.h"
@@ -23,6 +24,8 @@
 #define PERIOD_MIN 64u
 #define PERIOD_MAX 4096u
 #define DEVICE_DEFAULT "plughw:CARD=chtrt5645,DEV=0"
+#define BLUETOOTH_DEFAULT "bluetooth_out"
+#define BLUETOOTH_BACKOFF_SECONDS 5
 
 static volatile sig_atomic_t stopping;
 
@@ -82,13 +85,49 @@ static int open_output(snd_pcm_t **pcm, const char *device)
 
 static void usage(FILE *f)
 {
-	fputs("mixer-daemon [--device PCM] [--socket PATH] [--period FRAMES]\n"
+	fputs("mixer-daemon [--device PCM] [--bluetooth-device PCM] "
+	      "[--no-bluetooth]\n"
+	      "                [--socket PATH] [--period FRAMES]\n"
 	      "Mixes the players of the mixer ALSA plugin into the sound "
 	      "card, with a volume\n"
 	      "and mute per player. Started by mixer-daemon.socket (systemd "
 	      "system), or by hand.\n"
-	      "Default PCM: " DEVICE_DEFAULT ", 48000 Hz S16_LE stereo.\n",
+	      "Default PCM: " DEVICE_DEFAULT ", 48000 Hz S16_LE stereo.\n"
+	      "While bluetooth-daemon reports an audio device that is ready, "
+	      "it plays on\n"
+	      "--bluetooth-device (default " BLUETOOTH_DEFAULT ") instead, and "
+	      "goes back to the\n"
+	      "card when the device goes; --no-bluetooth never looks.\n",
 	      f);
+}
+
+typedef struct {
+	const char *card;      /* --device */
+	const char *bluetooth; /* --bluetooth-device */
+	mg_bt *bt;	       /* bluetooth-daemon; NULL with --no-bluetooth */
+	bool failed;	       /* the Bluetooth PCM could not be opened */
+	double failed_at;
+} outputs;
+
+/* A device that is connecting cannot be played on yet. */
+static bool bluetooth_ready(const mg_bt *bt)
+{
+	for (size_t i = 0; i < mg_bt_count(bt); i++)
+		if (mg_bt_device_at(bt, i)->state != MG_BT_CONNECTING)
+			return true;
+	return false;
+}
+
+/*
+ * The PCM to play on: the Bluetooth one while a device is ready, unless it
+ * just failed to open, then the card.
+ */
+static const char *wanted_output(const outputs *o, double now, bool *bluetooth)
+{
+	*bluetooth =
+	    o->bt && bluetooth_ready(o->bt) &&
+	    (!o->failed || now - o->failed_at > BLUETOOTH_BACKOFF_SECONDS);
+	return *bluetooth ? o->bluetooth : o->card;
 }
 
 /* Waits for the next event when nothing is playing. */
@@ -123,9 +162,12 @@ static void play_period(mg_server *server, snd_pcm_t **pcm, int16_t *block,
 	}
 }
 
-static void run(mg_server *server, const char *device, unsigned int period)
+static void run(mg_server *server, outputs *o, unsigned int period)
 {
 	snd_pcm_t *pcm = NULL;
+	const char *open_name = NULL;
+	const char *announced = NULL;
+	bool on_bluetooth = false;
 	double idle_since = 0;
 	double retry_at = 0;
 	int16_t *block = calloc(2 * (size_t)period, sizeof(*block));
@@ -134,8 +176,22 @@ static void run(mg_server *server, const char *device, unsigned int period)
 		return;
 	while (!stopping) {
 		double now = seconds();
+		bool bluetooth;
+		const char *device;
 
+		if (o->bt)
+			mg_bt_poll(o->bt, mg_bt_now());
+		device = wanted_output(o, now, &bluetooth);
 		mg_server_service(server);
+		if (pcm && strcmp(open_name, device) != 0) {
+			/* A device came or went: move to the other PCM at once.
+			 */
+			snd_pcm_drop(pcm);
+			snd_pcm_close(pcm);
+			pcm = NULL;
+			mg_server_set_output_open(server, false);
+			retry_at = 0;
+		}
 		if (mg_server_running(server)) {
 			idle_since = now;
 			if (!pcm && now >= retry_at) {
@@ -144,8 +200,22 @@ static void run(mg_server *server, const char *device, unsigned int period)
 				if (rc < 0) {
 					fprintf(stderr, "Cannot open %s: %s\n",
 						device, snd_strerror(rc));
-					retry_at = now + RETRY_SECONDS;
+					if (bluetooth) {
+						/* the card takes over, at once
+						 */
+						o->failed = true;
+						o->failed_at = now;
+					} else {
+						retry_at = now + RETRY_SECONDS;
+					}
 				} else {
+					open_name = device;
+					on_bluetooth = bluetooth;
+					if (!announced ||
+					    strcmp(announced, device) != 0)
+						fprintf(stderr, "Output: %s\n",
+							device);
+					announced = device;
 					mg_server_set_output_open(server, true);
 				}
 			}
@@ -158,6 +228,12 @@ static void run(mg_server *server, const char *device, unsigned int period)
 		if (pcm) {
 			play_period(server, &pcm, block, period, now,
 				    &retry_at);
+			if (!pcm && on_bluetooth) {
+				/* the device went away under the stream */
+				o->failed = true;
+				o->failed_at = now;
+				retry_at = now;
+			}
 		} else if (mg_server_running(server)) {
 			/* No sound card: play into the void at the real rate so
 			 * that applications are never stuck. */
@@ -179,7 +255,8 @@ static void run(mg_server *server, const char *device, unsigned int period)
 
 int main(int argc, char **argv)
 {
-	const char *device = DEVICE_DEFAULT;
+	outputs o = {.card = DEVICE_DEFAULT, .bluetooth = BLUETOOTH_DEFAULT};
+	bool bluetooth = true;
 	char path[256];
 	const char *socket_path = mg_proto_path(path, sizeof(path));
 	unsigned int period = 480;
@@ -197,7 +274,11 @@ int main(int argc, char **argv)
 			return 0;
 		}
 		if (!strcmp(argv[i], "--device") && i + 1 < argc)
-			device = argv[++i];
+			o.card = argv[++i];
+		else if (!strcmp(argv[i], "--bluetooth-device") && i + 1 < argc)
+			o.bluetooth = argv[++i];
+		else if (!strcmp(argv[i], "--no-bluetooth"))
+			bluetooth = false;
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc)
 			socket_path = argv[++i];
 		else if (!strcmp(argv[i], "--period") && i + 1 < argc)
@@ -224,10 +305,12 @@ int main(int argc, char **argv)
 	server = mg_server_create(listener);
 	if (!server)
 		return 1;
+	o.bt = bluetooth ? mg_bt_create(NULL) : NULL;
 	sigaction(SIGINT, &action, NULL);
 	sigaction(SIGTERM, &action, NULL);
 	signal(SIGPIPE, SIG_IGN);
-	run(server, device, period);
+	run(server, &o, period);
+	mg_bt_destroy(o.bt);
 	mg_server_destroy(server);
 	return 0;
 }

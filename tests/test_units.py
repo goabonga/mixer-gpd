@@ -28,9 +28,10 @@ def test_socket_and_service():
     assert service['Service']['ExecStart'] == '/usr/bin/mixer-daemon'
     # its own user, which reaches the sound card through the audio group
     assert service['Service']['User'] == 'mixer'
-    assert 'audio' in service['Service']['SupplementaryGroups'].split()
+    assert service['Service']['SupplementaryGroups'].split() == ['audio', 'bluetooth']
     users = open('sysusers/mixer.conf').read().splitlines()
     assert any(line.startswith('u mixer ') for line in users) and 'm mixer audio' in users
+    assert 'm mixer bluetooth' in users and 'g bluetooth -' in users
     # started by its socket, never enabled by itself
     assert 'Install' not in service
 

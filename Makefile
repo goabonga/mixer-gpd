@@ -51,7 +51,7 @@ $(BUILD)/mixer: $(MIXER_OBJECT_SOURCES) include/mixer_gpd/*.h $(CTUI_DEP) | $(BU
 PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
 ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
 
-DAEMON_SOURCES := src/daemon.c src/server.c src/proto.c src/ring.c src/engine.c
+DAEMON_SOURCES := src/daemon.c src/server.c src/proto.c src/ring.c src/engine.c src/bluetooth.c
 
 $(BUILD)/mixer-daemon: $(DAEMON_SOURCES) include/mixer_gpd/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -o $@ \
