@@ -82,6 +82,30 @@ one raw step: on `DAC1` (88 steps, 1.15 % each) `1%+` moves exactly one. With
 card itself lacks. A control without a volume or without a switch refuses the
 action that does not concern it.
 
+## Bluetooth audio devices
+
+When [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) runs, the headsets
+and speakers it has connected (up to four) appear on the Output page, after the
+controls of the card. The mixer talks to its `bluetooth-daemon` through the text
+protocol of the control socket `$XDG_RUNTIME_DIR/bluetooth.sock`, so it has no build
+dependency on it, and without the daemon or without a device nothing changes and
+nothing is shown. `MIXER_BLUETOOTH_SOCKET` points the mixer to another socket.
+
+- A device is a frame titled `Bluetooth <name>`, with its volume gauge and what it is
+  doing in the state column: `CONNECT`, `READY`, `PLAYING`, or `MUTED`. The keys
+  are those of the other controls.
+- The volume lives in the daemon, which uses the hardware volume of the device when
+  it has one and a gain of its own otherwise: the mixer does not need to know. `m`
+  sends 0 and gives the previous volume back (half when there was none).
+- When the daemon does not know the volume of a device the frame says so, and the
+  device refuses changes.
+- `--list`, `--get` and `--set` see the devices as the controls `Bluetooth <name>`
+  (the address is added when two have the same name); `Bluetooth` alone is the
+  first one. A short command waits at most 300 ms for the daemon to answer, and does
+  not wait at all when it is not running.
+- `--demo` simulates two devices, or talks to the socket of `MIXER_BLUETOOTH_SOCKET`
+  when it is set.
+
 ## Signal meters
 
 The IN and OUT bars show the RMS level in dBFS on a -60 to 0 scale, a peak-hold
