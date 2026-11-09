@@ -73,6 +73,14 @@ const mg_bt_device *mg_bt_device_at(const mg_bt *bt, size_t index);
 const mg_bt_device *mg_bt_find(const mg_bt *bt, const char *addr);
 
 /*
+ * The address of the 14 digits the daemon writes as people write it, the most
+ * significant byte first: "112233445566" and the type 00 give
+ * "66:55:44:33:22:11". out takes 18 bytes. False for a malformed address.
+ */
+#define MG_BT_ADDR_TEXT 18
+bool mg_bt_address_text(const char *addr, char *out, size_t size);
+
+/*
  * Commands. Each returns 0 once sent, -EINVAL for an address that is not 14
  * hexadecimal digits (or a percent outside 0 to 100), -ENOTCONN when the
  * daemon is not connected and -EAGAIN when its socket is full.

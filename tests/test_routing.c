@@ -51,6 +51,13 @@ int main(void)
 	CHECK(strcmp(string(config, "pcm.mixer_input_raw.slave.pcm"),
 		     "hw:CARD=chtrt5645,DEV=0") == 0);
 
+	/* a Bluetooth device chosen by its address, for the daemon */
+	CHECK(strcmp(string(config, "pcm.mixer_bluetooth.type"), "plug") == 0);
+	CHECK(strcmp(string(config, "pcm.mixer_bluetooth.slave.pcm.type"),
+		     "bluetooth") == 0);
+	CHECK(strcmp(string(config, "pcm.mixer_bluetooth.slave.pcm.device"),
+		     "$ADDRESS") == 0);
+
 	/* the shared capture is private to the user */
 	CHECK(snd_config_search(config, "pcm.mixer_input_raw.ipc_key_add_uid",
 				&node) == 0);

@@ -159,6 +159,21 @@ static void test_default_path(void)
 	restore("BLUETOOTH_RUNTIME_DIR", copy);
 }
 
+static void test_address_text(void)
+{
+	char text[MG_BT_ADDR_TEXT];
+
+	/* the bytes come least significant first, then the address type */
+	CHECK(mg_bt_address_text("11223344556600", text, sizeof(text)));
+	CHECK(strcmp(text, "66:55:44:33:22:11") == 0);
+	CHECK(mg_bt_address_text("0a0B0c0D0e0F01", text, sizeof(text)));
+	CHECK(strcmp(text, "0F:0E:0D:0C:0B:0A") == 0);
+	CHECK(!mg_bt_address_text("1122334455660", text, sizeof(text)));
+	CHECK(!mg_bt_address_text("112233445566000", text, sizeof(text)));
+	CHECK(!mg_bt_address_text("1122334455660Z", text, sizeof(text)));
+	CHECK(!mg_bt_address_text("11223344556600", text, MG_BT_ADDR_TEXT - 1));
+}
+
 static void test_absent(void)
 {
 	mg_bt *bt = mg_bt_create(server.path);
@@ -474,6 +489,7 @@ int main(void)
 	server.listener = server.client = -1;
 
 	test_default_path();
+	test_address_text();
 	test_absent();
 	test_snapshot();
 	test_sync_and_local_volume();

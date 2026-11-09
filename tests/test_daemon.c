@@ -286,7 +286,10 @@ static pid_t start_logged(const char *dir, const char *name, const char *socket,
 	f = fopen(conf, "w");
 	CHECK(f != NULL);
 	if (f) {
-		fputs("pcm.card_out { type null }\npcm.bt_out { type null }\n",
+		/* bt_dev is how the daemon opens a device by its address */
+		fputs("pcm.card_out { type null }\npcm.bt_out { type null }\n"
+		      "pcm.bt_dev { @args [ ADDRESS ] "
+		      "@args.ADDRESS { type string } type null }\n",
 		      f);
 		fclose(f);
 	}
@@ -300,7 +303,8 @@ static pid_t start_logged(const char *dir, const char *name, const char *socket,
 		setenv("MIXER_BLUETOOTH_SOCKET", socket, 1);
 		/* NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint) */
 		execl(binary, binary, "--socket", path, "--device", "card_out",
-		      "--bluetooth-device", bluetooth_args, "--period", "64",
+		      "--bluetooth-device", bluetooth_args,
+		      "--bluetooth-address-pcm", "bt_dev", "--period", "64",
 		      (char *)NULL);
 		_exit(127);
 	}
@@ -408,6 +412,69 @@ static void test_switch(const char *dir)
 	bt_close(&bt);
 }
 
+static void choose(int control, int mode, const char *address)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_OUTPUT};
+	mg_msg reply = {0};
+	int memory = -1;
+
+	request.u.output.mode = mode;
+	if (address)
+		snprintf(request.u.output.addr, sizeof(request.u.output.addr),
+			 "%s", address);
+	CHECK(mg_proto_send(control, &request, -1) == 0);
+	CHECK(mg_proto_recv(control, &reply, &memory) == 0);
+	CHECK(reply.type == MG_MSG_OK);
+}
+
+/* A controller can keep the card with a headset ready, choose that headset by
+ * its address (written the way people write it), and go back to automatic. A
+ * device that is not there leaves the sound on the card. */
+static void test_choose(const char *dir)
+{
+	fake_bt bt;
+	mg_ring *ring;
+	int player;
+	int control;
+	char path[300];
+	pid_t daemon;
+
+	bt_open(&bt, dir, "bt-choose.sock");
+	daemon = start_logged(dir, "choose", bt.path, "bt_out");
+	bt_send(&bt, SNAPSHOT_READY);
+	ring = start_player(dir, "choose", &player);
+	snprintf(path, sizeof(path), "%s/choose.sock", dir);
+	control = mg_proto_connect(path);
+	CHECK(control >= 0);
+	if (!ring || control < 0)
+		return;
+	CHECK(wait_for_log(dir, "choose", "Output: bt_out", 1));
+
+	choose(control, MG_OUTPUT_CARD, NULL);
+	CHECK(wait_for_log(dir, "choose", "Output: card_out", 1));
+	CHECK(list(control).u.state.output_mode == MG_OUTPUT_CARD);
+	CHECK(list(control).u.state.output_open == 1);
+
+	choose(control, MG_OUTPUT_DEVICE, "01020304050601");
+	CHECK(wait_for_log(dir, "choose",
+			   "Output: bt_dev:\"06:05:04:03:02:01\"", 1));
+	CHECK(list(control).u.state.output_open == 1);
+
+	/* a device that is not connected: the card, until it comes */
+	choose(control, MG_OUTPUT_DEVICE, "0A0B0C0D0E0F01");
+	CHECK(wait_for_log(dir, "choose", "Output: card_out", 2));
+	CHECK(log_lines(dir, "choose",
+			"Output: bt_dev:\"0F:0E:0D:0C:0B:0A\"") == 0);
+
+	choose(control, MG_OUTPUT_AUTO, NULL);
+	CHECK(wait_for_log(dir, "choose", "Output: bt_out", 2));
+	CHECK(list(control).u.state.output_mode == MG_OUTPUT_AUTO);
+
+	atomic_store(&ring->running, 0);
+	stop(daemon);
+	bt_close(&bt);
+}
+
 /* A Bluetooth PCM that cannot be opened leaves the sound on the card. */
 static void test_fallback(const char *dir)
 {
@@ -506,9 +573,11 @@ int main(void)
 	test_no_card(dir);
 	test_inherited(dir);
 	test_switch(dir);
+	test_choose(dir);
 	test_fallback(dir);
 	test_no_bluetooth(dir);
 	remove_sockets(dir);
-	return check_finish("mixer-daemon: output opened and released, no-card "
-			    "draining, inherited socket, bluetooth switching");
+	return check_finish(
+	    "mixer-daemon: output opened and released, no-card "
+	    "draining, inherited socket, bluetooth switching and choice");
 }

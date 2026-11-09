@@ -25,6 +25,8 @@
 #define PERIOD_MAX 4096u
 #define DEVICE_DEFAULT "plughw:CARD=chtrt5645,DEV=0"
 #define BLUETOOTH_DEFAULT "bluetooth_out"
+#define BLUETOOTH_BY_ADDRESS "mixer_bluetooth"
+#define PCM_NAME_MAX 96
 #define BLUETOOTH_BACKOFF_SECONDS 5
 
 static volatile sig_atomic_t stopping;
@@ -85,28 +87,35 @@ static int open_output(snd_pcm_t **pcm, const char *device)
 
 static void usage(FILE *f)
 {
-	fputs("mixer-daemon [--device PCM] [--bluetooth-device PCM] "
-	      "[--no-bluetooth]\n"
-	      "                [--socket PATH] [--period FRAMES]\n"
-	      "Mixes the players of the mixer ALSA plugin into the sound "
-	      "card, with a volume\n"
-	      "and mute per player. Started by mixer-daemon.socket (systemd "
-	      "system), or by hand.\n"
-	      "Default PCM: " DEVICE_DEFAULT ", 48000 Hz S16_LE stereo.\n"
-	      "While bluetooth-daemon reports an audio device that is ready, "
-	      "it plays on\n"
-	      "--bluetooth-device (default " BLUETOOTH_DEFAULT ") instead, and "
-	      "goes back to the\n"
-	      "card when the device goes; --no-bluetooth never looks.\n",
-	      f);
+	fputs(
+	    "mixer-daemon [--device PCM] [--bluetooth-device PCM] "
+	    "[--bluetooth-address-pcm NAME]\n"
+	    "                [--no-bluetooth] [--socket PATH] "
+	    "[--period FRAMES]\n"
+	    "Mixes the players of the mixer ALSA plugin into the sound "
+	    "card, with a volume\n"
+	    "and mute per player. Started by mixer-daemon.socket (systemd "
+	    "system), or by hand.\n"
+	    "Default PCM: " DEVICE_DEFAULT ", 48000 Hz S16_LE stereo.\n"
+	    "While bluetooth-daemon reports an audio device that is ready, "
+	    "it plays on\n"
+	    "--bluetooth-device (default " BLUETOOTH_DEFAULT ") instead, and "
+	    "goes back to the\n"
+	    "card when the device goes; --no-bluetooth never looks.\n"
+	    "A controller can choose the card, or one device, which is opened "
+	    "as\n"
+	    "NAME:\"AA:BB:CC:DD:EE:FF\" (default " BLUETOOTH_BY_ADDRESS ").\n",
+	    f);
 }
 
 typedef struct {
-	const char *card;      /* --device */
-	const char *bluetooth; /* --bluetooth-device */
-	mg_bt *bt;	       /* bluetooth-daemon; NULL with --no-bluetooth */
-	bool failed;	       /* the Bluetooth PCM could not be opened */
+	const char *card;	/* --device */
+	const char *bluetooth;	/* --bluetooth-device */
+	const char *by_address; /* --bluetooth-address-pcm */
+	mg_bt *bt;		/* bluetooth-daemon; NULL with --no-bluetooth */
+	bool failed;		/* the Bluetooth PCM could not be opened */
 	double failed_at;
+	char device[PCM_NAME_MAX]; /* the PCM of the device chosen */
 } outputs;
 
 /* A device that is connecting cannot be played on yet. */
@@ -119,14 +128,33 @@ static bool bluetooth_ready(const mg_bt *bt)
 }
 
 /*
- * The PCM to play on: the Bluetooth one while a device is ready, unless it
- * just failed to open, then the card.
+ * The PCM to play on. Automatic: the Bluetooth one while a device is ready.
+ * The card when it is asked for. A device chosen by address: its own PCM while
+ * it is ready. Whenever Bluetooth is wanted but cannot be used, or just failed
+ * to open, the card.
  */
-static const char *wanted_output(const outputs *o, double now, bool *bluetooth)
+static const char *wanted_output(outputs *o, double now, int mode,
+				 const char *address, bool *bluetooth)
 {
-	*bluetooth =
-	    o->bt && bluetooth_ready(o->bt) &&
+	bool usable =
+	    o->bt && mode != MG_OUTPUT_CARD &&
 	    (!o->failed || now - o->failed_at > BLUETOOTH_BACKOFF_SECONDS);
+
+	*bluetooth = false;
+	if (usable && mode == MG_OUTPUT_DEVICE) {
+		const mg_bt_device *device = mg_bt_find(o->bt, address);
+		char text[MG_BT_ADDR_TEXT];
+
+		if (device && device->state != MG_BT_CONNECTING &&
+		    mg_bt_address_text(address, text, sizeof(text))) {
+			snprintf(o->device, sizeof(o->device), "%s:\"%s\"",
+				 o->by_address, text);
+			*bluetooth = true;
+			return o->device;
+		}
+		return o->card;
+	}
+	*bluetooth = usable && mode == MG_OUTPUT_AUTO && bluetooth_ready(o->bt);
 	return *bluetooth ? o->bluetooth : o->card;
 }
 
@@ -165,8 +193,8 @@ static void play_period(mg_server *server, snd_pcm_t **pcm, int16_t *block,
 static void run(mg_server *server, outputs *o, unsigned int period)
 {
 	snd_pcm_t *pcm = NULL;
-	const char *open_name = NULL;
-	const char *announced = NULL;
+	char open_name[PCM_NAME_MAX] = "";
+	char announced[PCM_NAME_MAX] = "";
 	bool on_bluetooth = false;
 	double idle_since = 0;
 	double retry_at = 0;
@@ -176,13 +204,16 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 		return;
 	while (!stopping) {
 		double now = seconds();
+		char address[MG_PROTO_ADDR_MAX];
 		bool bluetooth;
 		const char *device;
+		int mode;
 
 		if (o->bt)
 			mg_bt_poll(o->bt, mg_bt_now());
-		device = wanted_output(o, now, &bluetooth);
 		mg_server_service(server);
+		mode = mg_server_output(server, address);
+		device = wanted_output(o, now, mode, address, &bluetooth);
 		if (pcm && strcmp(open_name, device) != 0) {
 			/* A device came or went: move to the other PCM at once.
 			 */
@@ -209,13 +240,14 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 						retry_at = now + RETRY_SECONDS;
 					}
 				} else {
-					open_name = device;
+					snprintf(open_name, sizeof(open_name),
+						 "%s", device);
 					on_bluetooth = bluetooth;
-					if (!announced ||
-					    strcmp(announced, device) != 0)
+					if (strcmp(announced, device) != 0)
 						fprintf(stderr, "Output: %s\n",
 							device);
-					announced = device;
+					snprintf(announced, sizeof(announced),
+						 "%s", device);
 					mg_server_set_output_open(server, true);
 				}
 			}
@@ -255,7 +287,9 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 
 int main(int argc, char **argv)
 {
-	outputs o = {.card = DEVICE_DEFAULT, .bluetooth = BLUETOOTH_DEFAULT};
+	outputs o = {.card = DEVICE_DEFAULT,
+		     .bluetooth = BLUETOOTH_DEFAULT,
+		     .by_address = BLUETOOTH_BY_ADDRESS};
 	bool bluetooth = true;
 	char path[256];
 	const char *socket_path = mg_proto_path(path, sizeof(path));
@@ -277,6 +311,9 @@ int main(int argc, char **argv)
 			o.card = argv[++i];
 		else if (!strcmp(argv[i], "--bluetooth-device") && i + 1 < argc)
 			o.bluetooth = argv[++i];
+		else if (!strcmp(argv[i], "--bluetooth-address-pcm") &&
+			 i + 1 < argc)
+			o.by_address = argv[++i];
 		else if (!strcmp(argv[i], "--no-bluetooth"))
 			bluetooth = false;
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc)

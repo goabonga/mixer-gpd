@@ -127,6 +127,20 @@ const mg_bt_device *mg_bt_find(const mg_bt *bt, const char *addr)
 	return NULL;
 }
 
+bool mg_bt_address_text(const char *addr, char *out, size_t size)
+{
+	if (size < MG_BT_ADDR_TEXT || !valid_address(addr))
+		return false;
+	for (size_t byte = 0; byte < 6; byte++) {
+		const char *pair = addr + 2 * (5 - byte);
+
+		out[3 * byte] = (char)toupper((unsigned char)pair[0]);
+		out[3 * byte + 1] = (char)toupper((unsigned char)pair[1]);
+		out[3 * byte + 2] = byte < 5 ? ':' : '\0';
+	}
+	return true;
+}
+
 /* Splits line at its tabs, in place; the last field keeps the rest. */
 static size_t split(char *line, char *fields[], size_t max)
 {
