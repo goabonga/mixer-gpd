@@ -58,6 +58,21 @@ int main(void)
 	CHECK(strcmp(string(config, "pcm.mixer_bluetooth.slave.pcm.device"),
 		     "$ADDRESS") == 0);
 
+	/* and the microphone of a device chosen by its address: mono */
+	CHECK(strcmp(string(config, "pcm.mixer_bluetooth_in.type"), "plug") ==
+	      0);
+	CHECK(strcmp(string(config, "pcm.mixer_bluetooth_in.slave.pcm.type"),
+		     "bluetooth") == 0);
+	CHECK(strcmp(string(config, "pcm.mixer_bluetooth_in.slave.pcm.device"),
+		     "$ADDRESS") == 0);
+	{
+		long channels = 0;
+
+		CHECK(integer(config, "pcm.mixer_bluetooth_in.slave.channels",
+			      &channels) == 0 &&
+		      channels == 1);
+	}
+
 	/* the shared capture is private to the user */
 	CHECK(snd_config_search(config, "pcm.mixer_input_raw.ipc_key_add_uid",
 				&node) == 0);

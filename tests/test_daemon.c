@@ -288,9 +288,19 @@ static pid_t start_logged(const char *dir, const char *name, const char *socket,
 	if (f) {
 		/* bt_dev is how the daemon opens a device by its address */
 		fputs("pcm.card_out { type null }\npcm.bt_out { type null }\n"
+		      "pcm.silence { type null }\n"
 		      "pcm.bt_dev { @args [ ADDRESS ] "
 		      "@args.ADDRESS { type string } type null }\n",
 		      f);
+		/* the microphones: files with a constant each, read as a
+		 * capture */
+		fprintf(f,
+			"pcm.card_in { type file file \"/dev/null\" infile "
+			"\"%s/card.raw\" format raw slave.pcm \"silence\" }\n"
+			"pcm.bt_mic { @args [ ADDRESS ] @args.ADDRESS { type "
+			"string } type file file \"/dev/null\" infile "
+			"\"%s/bt.raw\" format raw slave.pcm \"silence\" }\n",
+			dir, dir);
 		fclose(f);
 	}
 	snprintf(path, sizeof(path), "%s/%s.sock", dir, name);
@@ -304,8 +314,9 @@ static pid_t start_logged(const char *dir, const char *name, const char *socket,
 		/* NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint) */
 		execl(binary, binary, "--socket", path, "--device", "card_out",
 		      "--bluetooth-device", bluetooth_args,
-		      "--bluetooth-address-pcm", "bt_dev", "--period", "64",
-		      (char *)NULL);
+		      "--bluetooth-address-pcm", "bt_dev", "--input-device",
+		      "card_in", "--bluetooth-input-address-pcm", "bt_mic",
+		      "--period", "64", (char *)NULL);
 		_exit(127);
 	}
 	wait_for_socket(path);
@@ -408,6 +419,137 @@ static void test_switch(const char *dir)
 	bt.client = -1;
 	CHECK(wait_for_log(dir, "switch", "Output: card_out", 3));
 	atomic_store(&ring->running, 0);
+	stop(daemon);
+	bt_close(&bt);
+}
+
+/* A file of five seconds of one constant, stereo S16: a microphone. */
+static void write_microphone(const char *dir, const char *name, int16_t value)
+{
+	char path[300];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	f = fopen(path, "w");
+	CHECK(f != NULL);
+	if (!f)
+		return;
+	for (unsigned int i = 0; i < 2 * 48000u * 5u; i++)
+		CHECK(fwrite(&value, sizeof(value), 1, f) == 1);
+	fclose(f);
+}
+
+/* An application that records: its ring, started. */
+static mg_ring *record(const char *path, int *fd)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION,
+			  .type = MG_MSG_CAPTURE,
+			  .u.play = {FRAMES}};
+	mg_msg reply = {0};
+	int memory = -1;
+	void *mapping;
+	mg_ring *ring;
+
+	*fd = mg_proto_connect(path);
+	CHECK(*fd >= 0);
+	CHECK(mg_proto_send(*fd, &request, -1) == 0);
+	CHECK(mg_proto_recv(*fd, &reply, &memory) == 0);
+	CHECK(reply.type == MG_MSG_ACCEPT && memory >= 0);
+	if (memory < 0)
+		return NULL;
+	mapping = mmap(NULL, mg_ring_bytes(FRAMES), PROT_READ | PROT_WRITE,
+		       MAP_SHARED, memory, 0);
+	CHECK(mapping != MAP_FAILED);
+	if (mapping == MAP_FAILED)
+		return NULL;
+	ring = mg_ring_attach(mapping, mg_ring_bytes(FRAMES));
+	if (ring)
+		atomic_store(&ring->running, 1);
+	return ring;
+}
+
+/* Waits until a block of what the microphone gave is all value, dropping what
+ * came before. */
+static bool hear(mg_ring *ring, int16_t value)
+{
+	static int16_t block[2 * 480];
+
+	for (int i = 0; i < 200; i++) {
+		uint32_t got = mg_ring_read(ring, block, 480);
+
+		if (got && block[0] == value &&
+		    block[2 * (size_t)(got - 1)] == value)
+			return true;
+		nap(10);
+	}
+	return false;
+}
+
+static void choose_input(int control, int mode, const char *address)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_INPUT};
+	mg_msg reply = {0};
+	int memory = -1;
+
+	request.u.input.mode = mode;
+	if (address)
+		snprintf(request.u.input.addr, sizeof(request.u.input.addr),
+			 "%s", address);
+	CHECK(mg_proto_send(control, &request, -1) == 0);
+	CHECK(mg_proto_recv(control, &reply, &memory) == 0);
+	CHECK(reply.type == MG_MSG_OK);
+}
+
+/* An application that records hears the microphone of the card, then the one
+ * of a headset when a controller chooses it, and the card again while that
+ * headset is not there or when asked. */
+static void test_microphone(const char *dir)
+{
+	fake_bt bt;
+	mg_ring *ring;
+	int recorder;
+	int control;
+	char path[300];
+	pid_t daemon;
+
+	write_microphone(dir, "card.raw", 0x1111);
+	write_microphone(dir, "bt.raw", 0x2222);
+	bt_open(&bt, dir, "bt-mic.sock");
+	daemon = start_logged(dir, "mic", bt.path, "bt_out");
+	bt_send(&bt, SNAPSHOT_READY);
+	snprintf(path, sizeof(path), "%s/mic.sock", dir);
+	ring = record(path, &recorder);
+	control = mg_proto_connect(path);
+	CHECK(control >= 0);
+	if (!ring || control < 0)
+		return;
+	CHECK(hear(ring, 0x1111));
+	CHECK(wait_for_log(dir, "mic", "Input: card_in", 1));
+
+	choose_input(control, MG_INPUT_DEVICE, "01020304050601");
+	CHECK(
+	    wait_for_log(dir, "mic", "Input: bt_mic:\"06:05:04:03:02:01\"", 1));
+	CHECK(hear(ring, 0x2222));
+	CHECK(list(control).u.state.input_mode == MG_INPUT_DEVICE);
+
+	/* a device that is not there: the card */
+	choose_input(control, MG_INPUT_DEVICE, "0A0B0C0D0E0F01");
+	CHECK(wait_for_log(dir, "mic", "Input: card_in", 2));
+	CHECK(hear(ring, 0x1111));
+
+	choose_input(control, MG_INPUT_DEVICE, "01020304050601");
+	CHECK(hear(ring, 0x2222));
+	choose_input(control, MG_INPUT_CARD, NULL);
+	CHECK(wait_for_log(dir, "mic", "Input: card_in", 3));
+	CHECK(hear(ring, 0x1111));
+
+	/* an application that stops recording lets the microphone go: it is
+	 * opened again, and announced again only if it changed */
+	atomic_store(&ring->running, 0);
+	nap(2600);
+	atomic_store(&ring->running, 1);
+	CHECK(hear(ring, 0x1111));
+	CHECK(log_lines(dir, "mic", "Input: card_in") == 3);
 	stop(daemon);
 	bt_close(&bt);
 }
@@ -574,10 +716,12 @@ int main(void)
 	test_inherited(dir);
 	test_switch(dir);
 	test_choose(dir);
+	test_microphone(dir);
 	test_fallback(dir);
 	test_no_bluetooth(dir);
 	remove_sockets(dir);
 	return check_finish(
 	    "mixer-daemon: output opened and released, no-card "
-	    "draining, inherited socket, bluetooth switching and choice");
+	    "draining, inherited socket, bluetooth switching and choice, "
+	    "microphone");
 }
