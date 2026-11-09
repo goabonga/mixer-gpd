@@ -40,6 +40,24 @@ unsigned int mg_server_running(const mg_server *server);
  */
 int mg_server_output(const mg_server *server, char *address);
 
+/*
+ * The microphone a controller asked for: an MG_INPUT_* mode and, for
+ * MG_INPUT_DEVICE, the address of the device (MG_PROTO_ADDR_MAX bytes). Kept
+ * and reported like the output. Starts as MG_INPUT_CARD.
+ */
+int mg_server_input(const mg_server *server, char *address);
+
+/* Applications recording that started their stream and have not stopped. */
+unsigned int mg_server_capturing(const mg_server *server);
+
+/*
+ * Gives frames (S16 stereo) of the microphone to every recording application
+ * that started; one whose ring is full loses what does not fit. Each is told
+ * by a TICK.
+ */
+void mg_server_capture_feed(mg_server *server, const int16_t *frames,
+			    uint32_t count);
+
 /* Reported to controllers: whether the daemon holds the sound card. */
 void mg_server_set_output_open(mg_server *server, bool open);
 

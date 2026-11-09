@@ -118,6 +118,9 @@ int mg_client_state(mg_client *client, mg_daemon_state *state)
 	memcpy(state->output_addr, reply.u.state.output_addr,
 	       MG_PROTO_ADDR_MAX);
 	state->output_addr[MG_PROTO_ADDR_MAX - 1] = '\0';
+	state->input_mode = reply.u.state.input_mode;
+	memcpy(state->input_addr, reply.u.state.input_addr, MG_PROTO_ADDR_MAX);
+	state->input_addr[MG_PROTO_ADDR_MAX - 1] = '\0';
 	state->rms_db = reply.u.state.rms_db;
 	state->peak_db = reply.u.state.peak_db;
 	return 0;
@@ -149,6 +152,24 @@ int mg_client_set_output(mg_client *client, int mode, const char *address)
 	request.u.output.mode = mode;
 	if (address)
 		snprintf(request.u.output.addr, sizeof(request.u.output.addr),
+			 "%s", address);
+	rc = exchange(client, &request, &reply);
+	if (rc < 0)
+		return rc;
+	if (reply.type == MG_MSG_REFUSE)
+		return -reply.u.refuse.error;
+	return reply.type == MG_MSG_OK ? 0 : -EPROTO;
+}
+
+int mg_client_set_input(mg_client *client, int mode, const char *address)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_INPUT};
+	mg_msg reply = {0};
+	int rc;
+
+	request.u.input.mode = mode;
+	if (address)
+		snprintf(request.u.input.addr, sizeof(request.u.input.addr),
 			 "%s", address);
 	rc = exchange(client, &request, &reply);
 	if (rc < 0)

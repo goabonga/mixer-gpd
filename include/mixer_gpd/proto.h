@@ -7,6 +7,8 @@
  * and gets ACCEPT with the memfd of its ring attached (SCM_RIGHTS); the
  * daemon then sends TICK each time it consumed audio. A controller sends LIST
  * and gets STATE, or SET and gets OK. OUTPUT chooses where the daemon plays.
+ * An application that records sends CAPTURE and gets ACCEPT with a ring of its
+ * own, which the daemon fills with the microphone; INPUT chooses which one.
  */
 
 #ifndef MIXER_GPD_PROTO_H
@@ -25,6 +27,10 @@
  * audio device. */
 enum { MG_OUTPUT_AUTO, MG_OUTPUT_CARD, MG_OUTPUT_DEVICE };
 
+/* Which microphone the daemon records: the one of the card, or the one of a
+ * Bluetooth audio device. */
+enum { MG_INPUT_CARD, MG_INPUT_DEVICE };
+
 enum {
 	MG_MSG_PLAY = 1,
 	MG_MSG_ACCEPT,
@@ -34,7 +40,9 @@ enum {
 	MG_MSG_STATE,
 	MG_MSG_SET,
 	MG_MSG_OK,
-	MG_MSG_OUTPUT
+	MG_MSG_OUTPUT,
+	MG_MSG_CAPTURE,
+	MG_MSG_INPUT
 };
 
 typedef struct {
@@ -69,6 +77,8 @@ typedef struct {
 			float peak_db;
 			int32_t output_mode;		     /* MG_OUTPUT_* */
 			char output_addr[MG_PROTO_ADDR_MAX]; /* of the device */
+			int32_t input_mode;		     /* MG_INPUT_* */
+			char input_addr[MG_PROTO_ADDR_MAX];
 			mg_client_info clients[MG_PROTO_CLIENTS_MAX];
 		} state;
 		struct {
@@ -81,6 +91,10 @@ typedef struct {
 			char
 			    addr[MG_PROTO_ADDR_MAX]; /* MG_OUTPUT_DEVICE only */
 		} output;
+		struct {
+			int32_t mode;
+			char addr[MG_PROTO_ADDR_MAX]; /* MG_INPUT_DEVICE only */
+		} input;
 	} u;
 } mg_msg;
 

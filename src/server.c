@@ -26,6 +26,7 @@ typedef struct {
 	int fd; /* < 0: free slot */
 	int pid;
 	bool player;
+	bool capture; /* records: the daemon fills the ring */
 	char id[MG_PROTO_ID_MAX];
 	char name[MG_PROTO_NAME_MAX];
 	int percent;
@@ -53,6 +54,8 @@ struct mg_server {
 	bool output_open;
 	int output_mode;
 	char output_addr[MG_PROTO_ADDR_MAX];
+	int input_mode;
+	char input_addr[MG_PROTO_ADDR_MAX];
 };
 
 static bool live_player(const client *c)
@@ -236,6 +239,32 @@ static void play(mg_server *s, client *c, const mg_msg *request)
 	close(memory);
 }
 
+static void capture(client *c, const mg_msg *request)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_ACCEPT};
+	uint32_t frames = request->u.play.frames;
+	int memory;
+
+	if (c->player || c->capture) {
+		refuse(c, EBUSY);
+		return;
+	}
+	if (frames < FRAMES_MIN || frames > FRAMES_MAX) {
+		refuse(c, EINVAL);
+		return;
+	}
+	memory = make_ring(c, frames);
+	if (memory < 0) {
+		refuse(c, -memory);
+		return;
+	}
+	c->capture = true;
+	reply.u.accept.frames = frames;
+	snprintf(reply.u.accept.id, sizeof(reply.u.accept.id), "capture");
+	mg_proto_send(c->fd, &reply, memory);
+	close(memory);
+}
+
 static void list(mg_server *s, client *c)
 {
 	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_STATE};
@@ -247,6 +276,8 @@ static void list(mg_server *s, client *c)
 	reply.u.state.output_open = s->output_open;
 	reply.u.state.output_mode = s->output_mode;
 	memcpy(reply.u.state.output_addr, s->output_addr, MG_PROTO_ADDR_MAX);
+	reply.u.state.input_mode = s->input_mode;
+	memcpy(reply.u.state.input_addr, s->input_addr, MG_PROTO_ADDR_MAX);
 	for (int i = 0;
 	     i < CLIENTS_MAX && reply.u.state.count < MG_PROTO_CLIENTS_MAX;
 	     i++) {
@@ -322,6 +353,26 @@ static void choose_output(mg_server *s, client *c, const mg_msg *request)
 	mg_proto_send(c->fd, &reply, -1);
 }
 
+static void choose_input(mg_server *s, client *c, const mg_msg *request)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_OK};
+	int mode = request->u.input.mode;
+
+	if (mode < MG_INPUT_CARD || mode > MG_INPUT_DEVICE ||
+	    (mode == MG_INPUT_DEVICE &&
+	     !address_valid(request->u.input.addr))) {
+		reply.type = MG_MSG_REFUSE;
+		reply.u.refuse.error = EINVAL;
+	} else {
+		s->input_mode = mode;
+		memset(s->input_addr, 0, sizeof(s->input_addr));
+		if (mode == MG_INPUT_DEVICE)
+			memcpy(s->input_addr, request->u.input.addr,
+			       MG_PROTO_ADDR_MAX - 1);
+	}
+	mg_proto_send(c->fd, &reply, -1);
+}
+
 static void handle(mg_server *s, client *c, const mg_msg *message)
 {
 	switch (message->type) {
@@ -336,6 +387,12 @@ static void handle(mg_server *s, client *c, const mg_msg *message)
 		break;
 	case MG_MSG_OUTPUT:
 		choose_output(s, c, message);
+		break;
+	case MG_MSG_CAPTURE:
+		capture(c, message);
+		break;
+	case MG_MSG_INPUT:
+		choose_input(s, c, message);
 		break;
 	default:
 		break;
@@ -469,4 +526,38 @@ int mg_server_output(const mg_server *s, char *address)
 {
 	memcpy(address, s->output_addr, MG_PROTO_ADDR_MAX);
 	return s->output_mode;
+}
+
+int mg_server_input(const mg_server *s, char *address)
+{
+	memcpy(address, s->input_addr, MG_PROTO_ADDR_MAX);
+	return s->input_mode;
+}
+
+static bool live_capture(const client *c)
+{
+	return c->fd >= 0 && c->capture && atomic_load(&c->ring->running);
+}
+
+unsigned int mg_server_capturing(const mg_server *s)
+{
+	unsigned int n = 0;
+
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		n += live_capture(&s->clients[i]);
+	return n;
+}
+
+void mg_server_capture_feed(mg_server *s, const int16_t *frames, uint32_t count)
+{
+	mg_msg tick = {.version = MG_PROTO_VERSION, .type = MG_MSG_TICK};
+
+	for (int i = 0; i < CLIENTS_MAX; i++) {
+		client *c = &s->clients[i];
+
+		if (!live_capture(c))
+			continue;
+		mg_ring_write(c->ring, frames, count);
+		mg_proto_send(c->fd, &tick, -1);
+	}
 }

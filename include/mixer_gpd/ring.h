@@ -4,8 +4,9 @@
 /*
  * Single-producer / single-consumer ring of S16_LE stereo frames, laid out
  * in memory shared between a player (the ALSA plugin, producer) and the
- * mixing daemon (consumer). The counters are monotonic frame totals, so a
- * ring never needs resetting: a new stream gets a new ring.
+ * mixing daemon (consumer). A recording stream is the other way round: the
+ * daemon produces and the plugin consumes. The counters are monotonic frame
+ * totals, so a ring never needs resetting: a new stream gets a new ring.
  */
 
 #ifndef MIXER_GPD_RING_H
@@ -21,7 +22,7 @@
 typedef struct {
 	_Atomic uint32_t magic;
 	uint32_t frames;	    /* capacity */
-	_Atomic uint32_t running;   /* producer: the stream was started */
+	_Atomic uint32_t running;   /* the plugin: the stream was started */
 	_Atomic uint32_t underruns; /* consumer: empty cycles while running */
 	_Atomic uint64_t written;   /* producer: frames written */
 	_Atomic uint64_t consumed;  /* consumer: frames read */

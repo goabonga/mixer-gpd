@@ -108,6 +108,7 @@ int main(void)
 	CHECK(mg_client_state(client, &state) == -ENOTCONN);
 	CHECK(mg_client_set(client, "x-1", 10, -1) == -ENOTCONN);
 	CHECK(mg_client_set_output(client, MG_OUTPUT_CARD, NULL) == -ENOTCONN);
+	CHECK(mg_client_set_input(client, MG_INPUT_CARD, NULL) == -ENOTCONN);
 	start_server(path, &thread);
 	/* retry only after a second */
 	CHECK(mg_client_state(client, &state) == -ENOTCONN);
@@ -141,6 +142,16 @@ int main(void)
 	      strcmp(state.output_addr, "0123456789ABCD") == 0);
 	CHECK(mg_client_set_output(client, MG_OUTPUT_DEVICE, NULL) == -EINVAL);
 	CHECK(mg_client_set_output(client, MG_OUTPUT_AUTO, NULL) == 0);
+
+	/* The same for the microphone. */
+	CHECK(state.input_mode == MG_INPUT_CARD);
+	CHECK(mg_client_set_input(client, MG_INPUT_DEVICE, "0123456789ABCD") ==
+	      0);
+	CHECK(mg_client_state(client, &state) == 0 &&
+	      state.input_mode == MG_INPUT_DEVICE &&
+	      strcmp(state.input_addr, "0123456789ABCD") == 0);
+	CHECK(mg_client_set_input(client, MG_INPUT_DEVICE, NULL) == -EINVAL);
+	CHECK(mg_client_set_input(client, MG_INPUT_CARD, NULL) == 0);
 
 	/* A daemon that goes away is noticed; the client reconnects when it is
 	 * back. */

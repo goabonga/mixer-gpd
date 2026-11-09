@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -237,6 +238,113 @@ int main(void)
 		exchange(control, &choose, &reply, &memory);
 		CHECK(mg_server_output(server, address) == MG_OUTPUT_AUTO &&
 		      address[0] == '\0');
+	}
+
+	/* The controller chooses the microphone, like the output. */
+	{
+		char address[MG_PROTO_ADDR_MAX];
+		mg_msg choose = {.version = MG_PROTO_VERSION,
+				 .type = MG_MSG_INPUT};
+
+		CHECK(mg_server_input(server, address) == MG_INPUT_CARD);
+		choose.u.input.mode = MG_INPUT_DEVICE;
+		snprintf(choose.u.input.addr, sizeof(choose.u.input.addr), "%s",
+			 "0123456789aBcD");
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_OK);
+		CHECK(mg_server_input(server, address) == MG_INPUT_DEVICE &&
+		      strcmp(address, "0123456789aBcD") == 0);
+		exchange(control, &ask, &reply, &memory);
+		CHECK(reply.u.state.input_mode == MG_INPUT_DEVICE);
+		CHECK(strcmp(reply.u.state.input_addr, "0123456789aBcD") == 0);
+		choose.u.input.mode = 5;
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_REFUSE &&
+		      reply.u.refuse.error == EINVAL);
+		choose.u.input.mode = MG_INPUT_DEVICE;
+		snprintf(choose.u.input.addr, sizeof(choose.u.input.addr), "%s",
+			 "nothex");
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_REFUSE);
+		CHECK(mg_server_input(server, address) == MG_INPUT_DEVICE);
+		choose.u.input.mode = MG_INPUT_CARD;
+		exchange(control, &choose, &reply, &memory);
+		CHECK(mg_server_input(server, address) == MG_INPUT_CARD &&
+		      address[0] == '\0');
+	}
+
+	/* An application that records gets a ring the daemon fills, once it has
+	 * started its stream. It is not a player of the list. */
+	{
+		mg_msg record = {.version = MG_PROTO_VERSION,
+				 .type = MG_MSG_CAPTURE,
+				 .u.play = {1024}};
+		int16_t heard[2 * PERIOD] = {0};
+		int16_t mic[2 * PERIOD];
+		int fd = mg_proto_connect(path);
+		int ring_fd = -1;
+		struct stat st = {0};
+		mg_ring *ring = NULL;
+		mg_msg got;
+
+		for (int i = 0; i < 2 * (int)PERIOD; i++)
+			mic[i] = (int16_t)(1000 + i);
+		CHECK(fd >= 0);
+		mg_server_service(server); /* accept */
+		exchange(fd, &record, &got, &ring_fd);
+		CHECK(got.type == MG_MSG_ACCEPT && ring_fd >= 0);
+		CHECK(fstat(ring_fd, &st) == 0 && st.st_size > 0);
+		if (ring_fd >= 0 && st.st_size > 0) {
+			void *mapping = mmap(NULL, (size_t)st.st_size,
+					     PROT_READ | PROT_WRITE, MAP_SHARED,
+					     ring_fd, 0);
+
+			CHECK(mapping != MAP_FAILED);
+			ring = mg_ring_attach(mapping, (size_t)st.st_size);
+			close(ring_fd);
+		}
+		CHECK(ring != NULL);
+		if (ring) {
+			CHECK(mg_server_capturing(server) == 0);
+			/* not started: nothing is written */
+			mg_server_capture_feed(server, mic, PERIOD);
+			CHECK(mg_ring_available(ring) == 0);
+			atomic_store(&ring->running, 1);
+			CHECK(mg_server_capturing(server) == 1);
+			mg_server_capture_feed(server, mic, PERIOD);
+			CHECK(mg_ring_available(ring) == PERIOD);
+			CHECK(mg_proto_recv(fd, &tick, &memory) == 0 &&
+			      tick.type == MG_MSG_TICK);
+			CHECK(mg_ring_read(ring, heard, PERIOD) == PERIOD);
+			CHECK(memcmp(heard, mic, sizeof(heard)) == 0);
+			/* a full ring loses what does not fit and nothing else
+			 */
+			for (int i = 0; i < 10; i++)
+				mg_server_capture_feed(server, mic, PERIOD);
+			CHECK(mg_ring_available(ring) == 1024);
+			/* the list of applications does not show it */
+			exchange(control, &ask, &reply, &memory);
+			CHECK(reply.u.state.count == 2);
+			/* once stopped it gets nothing more */
+			atomic_store(&ring->running, 0);
+			CHECK(mg_server_capturing(server) == 0);
+		}
+		/* the same peer cannot record twice (the ticks are still
+		 * queued) */
+		while (recv(fd, &got, sizeof(got), MSG_DONTWAIT) > 0)
+			;
+		exchange(fd, &record, &got, &ring_fd);
+		CHECK(got.type == MG_MSG_REFUSE && got.u.refuse.error == EBUSY);
+		close(fd);
+		mg_server_service(server);
+		fd = mg_proto_connect(path);
+		mg_server_service(server);
+		record.u.play.frames = 16;
+		exchange(fd, &record, &got, &ring_fd);
+		CHECK(got.type == MG_MSG_REFUSE &&
+		      got.u.refuse.error == EINVAL);
+		close(fd);
+		mg_server_service(server);
 	}
 
 	/* A running player that starves counts an underrun and adds silence. */
