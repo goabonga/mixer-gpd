@@ -39,7 +39,7 @@ static void usage(FILE *f)
 	      "auto|card|DEVICE chooses it (a Bluetooth device by name or "
 	      "address).\n"
 	      "1 output; 2 input; Tab switches; up/down select; +/- volume; "
-	      "m mute; q quit.\n",
+	      "m mute; o output; q quit.\n",
 	      f);
 }
 

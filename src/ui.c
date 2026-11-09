@@ -65,7 +65,8 @@ static void header(int page)
 	/* a speaker icon (Nerd Font) in UTF-8 locales, a tag otherwise */
 	ctui_tabbar bar = {ctui_theme_unicode() ? "\357\200\250" : "[v]", tabs,
 			   2, (size_t)page,
-			   COLS >= 76 ? "+/- volume  m mute  q quit" : NULL};
+			   COLS >= 76 ? "+/- volume  m mute  o output  q quit"
+				      : NULL};
 
 	ctui_tabbar_draw(0, &bar);
 	body();
@@ -388,6 +389,22 @@ static void draw_signals(ui_state *u, double dt)
 	body();
 }
 
+/* Where the daemon plays, at the right of the title of the output page. */
+static void draw_destination(const ui_state *u)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+	char text[MG_OUTPUT_LABEL_MAX + 8];
+	int room = COLS - 2 - 26 - 2; /* what the title leaves free */
+
+	if (u->page || room < 8 ||
+	    mg_output_label(u->mixer, label, sizeof(label)))
+		return;
+	snprintf(text, sizeof(text), "[o] %s", label);
+	paint(ctui_attr(CTUI_PAIR_MUTED, false));
+	mvaddnstr(TITLE_ROW, COLS - 2 - room, text, room);
+	body();
+}
+
 static void draw(ui_state *u, const page_list *list, double dt)
 {
 	size_t sel = u->selected[u->page];
@@ -401,6 +418,7 @@ static void draw(ui_state *u, const page_list *list, double dt)
 	mvaddstr(TITLE_ROW, 2,
 		 u->page ? "Input / capture volume"
 			 : "Output / playback volume");
+	draw_destination(u);
 	draw_signals(u, dt);
 	draw_controls(u, list, sel);
 	footer(u->card, u->demo, u->result != 0, u->notice);
@@ -439,6 +457,12 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 		(*sel)++;
 	if (key == 12)
 		clearok(stdscr, TRUE);
+	if (key == 'o') {
+		int rc = mg_output_next(u->mixer);
+
+		snprintf(u->notice, sizeof(u->notice), "%s",
+			 rc < 0 ? mg_error(rc) : "");
+	}
 	if (key == ' ' && list->count)
 		toggle_checkbox(u, list, *sel);
 	if (list->count && (key == 'm' || key == '+' || key == '-' ||

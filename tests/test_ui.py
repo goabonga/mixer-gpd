@@ -57,6 +57,13 @@ def drive(term):
         assert b'MUTED' in output[mark:] and b'  0%' in output[mark:], 'mute of the device'
         os.write(master, b'm\x0c')
         read_for(master, output)
+        # o chooses where the daemon plays, shown beside the title
+        assert b'[o] Auto' in output
+        for choice in (b'[o] Card', b'[o] Demo Headset', b'[o] Demo Speaker', b'[o] Auto'):
+            mark = len(output)
+            os.write(master, b'o\x0c')
+            read_for(master, output)
+            assert choice in output[mark:], choice
         if term == 'xterm-256color':
             assert b'\xee\x82\xb0' in output, 'Powerline chevrons missing'
             assert b'\xe2\x96\x88' in output, 'Unicode gauge missing'
