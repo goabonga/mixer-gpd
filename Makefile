@@ -13,9 +13,9 @@ SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sa
 SOURCES := $(wildcard src/*.c include/mixer_gpd/*.h tests/*.c)
 BUILD   := build
 
-.PHONY: all test format format-check lint clean install
+.PHONY: all help test format format-check lint clean install
 
-all: $(BUILD)/mixer
+all: $(BUILD)/mixer ## Build everything (default target).
 
 $(BUILD)/mixer: src/main.c include/mixer_gpd/version.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ src/main.c
@@ -24,7 +24,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring
+test: $(BUILD)/test_ring ## Build and run the unit tests.
 	$(BUILD)/test_ring
 
 $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BUILD)
@@ -32,17 +32,31 @@ $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BU
 		$(LDFLAGS) -o $@ \
 		tests/test_ring.c src/ring.c -pthread
 
-format:
+format: ## Format the sources with clang-format.
 	clang-format -i $(SOURCES)
 
-format-check:
+format-check: ## Fail when a source is not formatted.
 	clang-format --dry-run -Werror $(SOURCES)
 
-lint:
+lint: ## Run clang-tidy on the sources.
 	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) -std=c17 -Iinclude
 
-install: all
+install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
 
-clean:
+clean: ## Remove the build directory.
 	rm -rf $(BUILD)
+
+help: ## Show the targets and the build options.
+	@printf 'Usage: make [target] [VARIABLE=value ...]\n\nTargets:\n'
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@printf '\nOptions:\n'
+	@printf '  %-16s %s\n' \
+		'CC' 'C compiler (default: cc).' \
+		'CFLAGS' 'C compiler flags (default: -O2 plus the required C17 flags).' \
+		'WERROR' 'Flag turning the warnings into errors (default: -Werror; empty disables it).' \
+		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
+		'LDFLAGS' 'Linker flags.' \
+		'PREFIX' 'Installation prefix (default: /usr/local).' \
+		'DESTDIR' 'Installation staging directory.' \
+		'SANITIZE' 'Test sanitizers (default: address,undefined; empty disables them).'
