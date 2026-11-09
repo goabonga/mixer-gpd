@@ -87,9 +87,12 @@ action that does not concern it.
 When [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) runs, the headsets
 and speakers it has connected (up to four) appear on the Output page, after the
 controls of the card. The mixer talks to its `bluetooth-daemon` through the text
-protocol of the control socket `$XDG_RUNTIME_DIR/bluetooth.sock`, so it has no build
-dependency on it, and without the daemon or without a device nothing changes and
-nothing is shown. `MIXER_BLUETOOTH_SOCKET` points the mixer to another socket.
+protocol of its control socket `/run/bluetooth/bluetooth.sock`, which the users of
+the group `bluetooth` can use (`mixer-daemon` belongs to it; so must you, to see the
+devices in the interface), so it has no build dependency on it, and without the
+daemon, without access to it or without a device nothing changes and nothing is
+shown. `BLUETOOTH_RUNTIME_DIR` replaces `/run/bluetooth`, as for the daemon, and
+`MIXER_BLUETOOTH_SOCKET` points the mixer to another socket.
 
 - A device is a frame titled `Bluetooth <name>`, with its volume gauge and what it is
   doing in the state column: `CONNECT`, `READY`, `PLAYING`, or `MUTED`. The keys

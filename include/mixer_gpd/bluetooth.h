@@ -43,8 +43,9 @@ typedef struct mg_bt mg_bt;
 uint64_t mg_bt_now(void);
 
 /*
- * $MIXER_BLUETOOTH_SOCKET when it is set, else $XDG_RUNTIME_DIR/bluetooth.sock;
- * NULL when neither gives a usable path.
+ * $MIXER_BLUETOOTH_SOCKET when it is set, else bluetooth.sock in
+ * $BLUETOOTH_RUNTIME_DIR (an absolute path) or in /run/bluetooth, where the
+ * daemon runs as a system service; NULL when the path does not fit.
  */
 const char *mg_bt_default_path(char *buffer, size_t size);
 
