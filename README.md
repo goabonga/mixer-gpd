@@ -62,7 +62,7 @@ list.
 | + / Right | volume up 5 % |
 | - / Left | volume down 5 % |
 | m | mute or unmute |
-| o | choose where the daemon plays: automatic, the card, each Bluetooth device |
+| o | on the Output page, choose where the daemon plays: automatic, the card, each Bluetooth device; on the Input page, which microphone it records: the card or a Bluetooth device |
 | Space | flip the *Ext Spk* checkbox of the `Speaker` frame |
 | Ctrl-L | redraw |
 | q | quit |
@@ -117,6 +117,15 @@ shown. `BLUETOOTH_RUNTIME_DIR` replaces `/run/bluetooth`, as for the daemon, and
   `mixer --set-output auto|card|DEVICE` sets it, a device by its name (with or
   without `Bluetooth `) or by its address; a device that is not there is refused.
   Nothing is shown when the daemon is not running.
+- On the Input page `o` chooses the microphone the daemon records, for the
+  applications and for the IN meter: the one of the card, or the one of a headset
+  (`mixer --get-input`, `--set-input card|DEVICE`, a device by name or address).
+  The daemon only opens it while something records, and a headset microphone starts
+  the hands-free link: the voice is mono at 8 or 16 kHz and the music of that headset
+  gets worse for as long as it is open, **including while the mixer is running**,
+  because its IN meter records. Choose the card again to give the headset back.
+  Whether a device has a microphone is not known: a speaker can be chosen, and then
+  the card takes over.
 
 ## Signal meters
 
@@ -127,9 +136,10 @@ they are not a meter per control. The samples are processed in memory and not
 saved; `--demo` simulates the levels and says so.
 
 IN captures from an ALSA PCM (48 kHz, 16-bit stereo, mono as a fallback): the
-`mixer_input` route of the installed configuration, else `plughw:` of the card.
-An existing capture can make the device busy; choose a shared PCM such as `dsnoop`
-with `--input-device PCM`. OUT shows the level of the mix of the daemon when it
+`mixer_input` route of the installed configuration, which goes through
+`mixer-daemon` and so follows the microphone chosen, else `plughw:` of the card. An
+existing capture can make the device busy; choose another PCM with
+`--input-device PCM`. OUT shows the level of the mix of the daemon when it
 answers, else the ALSA capture PCM given with `--output-monitor PCM` (a playback
 PCM alone cannot be monitored). Without either it says why OUT is unavailable.
 `--no-meters` disables the capture and `--audio-info` prints the resolved sources
@@ -172,7 +182,9 @@ systemctl enable --now mixer-daemon.socket
 ```
 
 Without systemd: `mixer-daemon [--device PCM] [--bluetooth-device PCM]
-[--bluetooth-address-pcm NAME] [--no-bluetooth] [--socket PATH] [--period FRAMES]`.
+[--bluetooth-address-pcm NAME] [--input-device PCM]
+[--bluetooth-input-address-pcm NAME] [--no-bluetooth] [--socket PATH]
+[--period FRAMES]`.
 
 While [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) reports an audio
 device that is ready or playing, the daemon plays the mix on `--bluetooth-device`
@@ -194,9 +206,22 @@ automatic. The card is played on whatever the devices do. One device is opened a
 bluetooth-gpd); while that device is not ready, or its PCM cannot be opened, the
 card takes over.
 
+Applications that record through the `mixer` plugin (the default capture) get the
+microphone from the daemon, which reads `--input-device` (default
+`plughw:CARD=chtrt5645,DEV=0`) while any of them records, shares it between them, and
+lets it go two seconds after the last one. A controller can choose the microphone of
+a Bluetooth device instead; it is opened as `NAME:"AA:BB:CC:DD:EE:FF"` with `NAME`
+from `--bluetooth-input-address-pcm` (default `mixer_bluetooth_in`, which
+`99-mixer.conf` defines on top of the `bluetooth` plugin), and the card takes over
+while that device is not there or its microphone cannot be opened. The daemon logs
+`Input: PCM` when it changes. Opening a headset microphone waits for the hands-free
+link, which takes seconds: the applications that play through the daemon wait too.
+Nothing else may record from the codec while the daemon holds it.
+
 `make test` exercises the daemon, the plugin loaded by ALSA, the client and the
-units with a sound card replaced by the `null` PCM, and the switching to Bluetooth and
-the choice of the output against a fake `bluetooth-daemon`; the routing, the sound on the Pocket itself and
+units with a sound card replaced by the `null` PCM, and the switching to Bluetooth, the
+choice of the output and of the microphone (files as microphones) against a fake
+`bluetooth-daemon`; the routing, the sound on the Pocket itself and
 real headsets are not covered by it.
 
 ## Card state
@@ -223,9 +248,9 @@ sudo mixer --store /var/lib/mixer/chtrt5645.state
 
 `make install` puts `routing/99-mixer.conf` in
 `$(SYSCONFDIR)/alsa/conf.d` (default `/etc`). It redefines `default`: playback
-goes through the `mixer` plugin, capture stays on a per-user shared `dsnoop`
-of the codec. `~/.asoundrc` or `/etc/asound.conf` can redefine it after. No kernel
-module, `snd-aloop` or `dmix` is involved.
+and capture go through the `mixer` plugin, so that the microphone can be switched.
+`~/.asoundrc` or `/etc/asound.conf` can redefine it after. No kernel module,
+`snd-aloop` or `dmix` is involved.
 
 ## Tests
 
