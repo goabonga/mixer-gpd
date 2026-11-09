@@ -62,6 +62,7 @@ list.
 | + / Right | volume up 5 % |
 | - / Left | volume down 5 % |
 | m | mute or unmute |
+| o | choose where the daemon plays: automatic, the card, each Bluetooth device |
 | Space | flip the *Ext Spk* checkbox of the `Speaker` frame |
 | Ctrl-L | redraw |
 | q | quit |
@@ -109,6 +110,13 @@ shown. `BLUETOOTH_RUNTIME_DIR` replaces `/run/bluetooth`, as for the daemon, and
   not wait at all when it is not running.
 - `--demo` simulates two devices, or talks to the socket of `MIXER_BLUETOOTH_SOCKET`
   when it is set.
+- The `o` key chooses where `mixer-daemon` plays: automatic (the Bluetooth device
+  while one is ready, else the card), the card even with a headset ready, or one
+  device. The choice is shown at the right of the title of the Output page as
+  `[o] Auto`, `[o] Card` or `[o] <device>`. `mixer --get-output` prints it and
+  `mixer --set-output auto|card|DEVICE` sets it, a device by its name (with or
+  without `Bluetooth `) or by its address; a device that is not there is refused.
+  Nothing is shown when the daemon is not running.
 
 ## Signal meters
 
@@ -164,7 +172,7 @@ systemctl enable --now mixer-daemon.socket
 ```
 
 Without systemd: `mixer-daemon [--device PCM] [--bluetooth-device PCM]
-[--no-bluetooth] [--socket PATH] [--period FRAMES]`.
+[--bluetooth-address-pcm NAME] [--no-bluetooth] [--socket PATH] [--period FRAMES]`.
 
 While [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) reports an audio
 device that is ready or playing, the daemon plays the mix on `--bluetooth-device`
@@ -178,9 +186,17 @@ never looks at the devices. The volumes of the applications and the release of t
 output two seconds after the last stream do not change. The daemon logs `Output: PCM`
 each time the PCM it plays on changes.
 
+A controller (the `o` key, `--set-output`) can choose the output. The choice is kept
+by the daemon like the volumes of the applications, until it stops, and starts as
+automatic. The card is played on whatever the devices do. One device is opened as
+`NAME:"AA:BB:CC:DD:EE:FF"`, with `NAME` given by `--bluetooth-address-pcm` (default
+`mixer_bluetooth`, which `99-mixer.conf` defines on top of the `bluetooth` plugin of
+bluetooth-gpd); while that device is not ready, or its PCM cannot be opened, the
+card takes over.
+
 `make test` exercises the daemon, the plugin loaded by ALSA, the client and the
-units with a sound card replaced by the `null` PCM, and the switching to Bluetooth
-against a fake `bluetooth-daemon`; the routing, the sound on the Pocket itself and
+units with a sound card replaced by the `null` PCM, and the switching to Bluetooth and
+the choice of the output against a fake `bluetooth-daemon`; the routing, the sound on the Pocket itself and
 real headsets are not covered by it.
 
 ## Card state
