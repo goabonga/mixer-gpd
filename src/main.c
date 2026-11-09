@@ -41,7 +41,7 @@ static void usage(FILE *f)
 	      "--get-input prints the microphone it records; --set-input "
 	      "card|DEVICE chooses it.\n"
 	      "1 output; 2 input; Tab switches; up/down select; +/- volume; "
-	      "m mute; o output; q quit.\n",
+	      "m mute; o output or input; q quit.\n",
 	      f);
 }
 

@@ -75,6 +75,13 @@ def drive(term):
         read_for(master, output)
         assert b'Input / capture volume' in output
         assert b'ADC' in output and b'55%' in output and b'MUTED' in output
+        # o chooses the microphone on this page
+        assert b'[o] Card' in output
+        for choice in (b'[o] Demo Headset', b'[o] Demo Speaker', b'[o] Card'):
+            mark = len(output)
+            os.write(master, b'o\x0c')
+            read_for(master, output)
+            assert choice in output[mark:], choice
         # the applications are a list of their own that scrolls with the selection
         for steps, name in ((4, b'mpg123-1'), (1, b'mpg123-2'), (1, b'firefox-1')):
             mark = len(output)
