@@ -33,6 +33,13 @@ void mg_server_mix(mg_server *server, int16_t *out, uint32_t frames);
 /* Players that started and have not stopped. */
 unsigned int mg_server_running(const mg_server *server);
 
+/*
+ * What a controller asked: an MG_OUTPUT_* mode and, for MG_OUTPUT_DEVICE, the
+ * address of the device (MG_PROTO_ADDR_MAX bytes). The server only keeps and
+ * reports it; the caller plays accordingly. Starts as MG_OUTPUT_AUTO.
+ */
+int mg_server_output(const mg_server *server, char *address);
+
 /* Reported to controllers: whether the daemon holds the sound card. */
 void mg_server_set_output_open(mg_server *server, bool open);
 

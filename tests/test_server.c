@@ -192,6 +192,53 @@ int main(void)
 	exchange(control, &ask, &reply, &memory);
 	CHECK(reply.u.state.rms_db == -60);
 
+	/* The controller chooses the output; LIST reports it and the caller
+	 * reads it. */
+	{
+		char address[MG_PROTO_ADDR_MAX];
+		mg_msg choose = {.version = MG_PROTO_VERSION,
+				 .type = MG_MSG_OUTPUT};
+
+		CHECK(mg_server_output(server, address) == MG_OUTPUT_AUTO);
+		choose.u.output.mode = MG_OUTPUT_CARD;
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_OK);
+		CHECK(mg_server_output(server, address) == MG_OUTPUT_CARD);
+		choose.u.output.mode = MG_OUTPUT_DEVICE;
+		snprintf(choose.u.output.addr, sizeof(choose.u.output.addr),
+			 "%s", "0123456789aBcD");
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_OK);
+		CHECK(mg_server_output(server, address) == MG_OUTPUT_DEVICE);
+		CHECK(strcmp(address, "0123456789aBcD") == 0);
+		exchange(control, &ask, &reply, &memory);
+		CHECK(reply.u.state.output_mode == MG_OUTPUT_DEVICE);
+		CHECK(strcmp(reply.u.state.output_addr, "0123456789aBcD") == 0);
+		/* a mode out of range, a device without a valid address:
+		 * refused, and what was chosen stays */
+		choose.u.output.mode = 7;
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_REFUSE &&
+		      reply.u.refuse.error == EINVAL);
+		choose.u.output.mode = MG_OUTPUT_DEVICE;
+		snprintf(choose.u.output.addr, sizeof(choose.u.output.addr),
+			 "%s", "0123456789aBcZ");
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_REFUSE &&
+		      reply.u.refuse.error == EINVAL);
+		snprintf(choose.u.output.addr, sizeof(choose.u.output.addr),
+			 "%s", "0123");
+		exchange(control, &choose, &reply, &memory);
+		CHECK(reply.type == MG_MSG_REFUSE);
+		CHECK(mg_server_output(server, address) == MG_OUTPUT_DEVICE &&
+		      strcmp(address, "0123456789aBcD") == 0);
+		/* back to automatic forgets the address */
+		choose.u.output.mode = MG_OUTPUT_AUTO;
+		exchange(control, &choose, &reply, &memory);
+		CHECK(mg_server_output(server, address) == MG_OUTPUT_AUTO &&
+		      address[0] == '\0');
+	}
+
 	/* A running player that starves counts an underrun and adds silence. */
 	before = atomic_load(&a.ring->underruns);
 	mg_server_mix(server, out, PERIOD);

@@ -7,6 +7,7 @@
 #include "mixer_gpd/proto.h"
 #include "mixer_gpd/ring.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -50,6 +51,8 @@ struct mg_server {
 	unsigned int next_memory;
 	mg_levels mix;
 	bool output_open;
+	int output_mode;
+	char output_addr[MG_PROTO_ADDR_MAX];
 };
 
 static bool live_player(const client *c)
@@ -242,6 +245,8 @@ static void list(mg_server *s, client *c)
 	reply.u.state.rms_db = (float)mix.rms_db;
 	reply.u.state.peak_db = (float)mix.peak_db;
 	reply.u.state.output_open = s->output_open;
+	reply.u.state.output_mode = s->output_mode;
+	memcpy(reply.u.state.output_addr, s->output_addr, MG_PROTO_ADDR_MAX);
 	for (int i = 0;
 	     i < CLIENTS_MAX && reply.u.state.count < MG_PROTO_CLIENTS_MAX;
 	     i++) {
@@ -287,6 +292,36 @@ static void set(mg_server *s, client *c, const mg_msg *request)
 	mg_proto_send(c->fd, &reply, -1);
 }
 
+static bool address_valid(const char *text)
+{
+	if (strnlen(text, MG_PROTO_ADDR_MAX) != MG_PROTO_ADDR_MAX - 1)
+		return false;
+	for (int i = 0; i < MG_PROTO_ADDR_MAX - 1; i++)
+		if (!isxdigit((unsigned char)text[i]))
+			return false;
+	return true;
+}
+
+static void choose_output(mg_server *s, client *c, const mg_msg *request)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_OK};
+	int mode = request->u.output.mode;
+
+	if (mode < MG_OUTPUT_AUTO || mode > MG_OUTPUT_DEVICE ||
+	    (mode == MG_OUTPUT_DEVICE &&
+	     !address_valid(request->u.output.addr))) {
+		reply.type = MG_MSG_REFUSE;
+		reply.u.refuse.error = EINVAL;
+	} else {
+		s->output_mode = mode;
+		memset(s->output_addr, 0, sizeof(s->output_addr));
+		if (mode == MG_OUTPUT_DEVICE)
+			memcpy(s->output_addr, request->u.output.addr,
+			       MG_PROTO_ADDR_MAX - 1);
+	}
+	mg_proto_send(c->fd, &reply, -1);
+}
+
 static void handle(mg_server *s, client *c, const mg_msg *message)
 {
 	switch (message->type) {
@@ -298,6 +333,9 @@ static void handle(mg_server *s, client *c, const mg_msg *message)
 		break;
 	case MG_MSG_SET:
 		set(s, c, message);
+		break;
+	case MG_MSG_OUTPUT:
+		choose_output(s, c, message);
 		break;
 	default:
 		break;
@@ -425,4 +463,10 @@ unsigned int mg_server_descriptors(const mg_server *s, int *fds,
 		if (s->clients[i].fd >= 0)
 			fds[n++] = s->clients[i].fd;
 	return n;
+}
+
+int mg_server_output(const mg_server *s, char *address)
+{
+	memcpy(address, s->output_addr, MG_PROTO_ADDR_MAX);
+	return s->output_mode;
 }

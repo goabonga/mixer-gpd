@@ -21,6 +21,9 @@ typedef struct {
 	mg_client_info clients[MG_PROTO_CLIENTS_MAX];
 	bool output_open;
 	bool clipped;
+	int output_mode; /* MG_OUTPUT_*: what the daemon was asked to play on */
+	char
+	    output_addr[MG_PROTO_ADDR_MAX]; /* the device of MG_OUTPUT_DEVICE */
 	double rms_db; /* the mix since the previous call */
 	double peak_db;
 } mg_daemon_state;
@@ -37,5 +40,12 @@ int mg_client_state(mg_client *client, mg_daemon_state *state);
  * the player is gone, or the errors above.
  */
 int mg_client_set(mg_client *client, const char *id, int percent, int muted);
+
+/*
+ * Tells the daemon where to play: an MG_OUTPUT_* mode and, for
+ * MG_OUTPUT_DEVICE, the 14 hexadecimal digits of a Bluetooth address (NULL
+ * otherwise). 0, -EINVAL when the daemon refuses it, or the errors above.
+ */
+int mg_client_set_output(mg_client *client, int mode, const char *address);
 
 #endif /* MIXER_GPD_CLIENT_H */

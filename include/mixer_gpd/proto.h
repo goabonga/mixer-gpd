@@ -6,7 +6,7 @@
  * (controller). One SOCK_SEQPACKET message is one mg_msg. A player sends PLAY
  * and gets ACCEPT with the memfd of its ring attached (SCM_RIGHTS); the
  * daemon then sends TICK each time it consumed audio. A controller sends LIST
- * and gets STATE, or SET and gets OK.
+ * and gets STATE, or SET and gets OK. OUTPUT chooses where the daemon plays.
  */
 
 #ifndef MIXER_GPD_PROTO_H
@@ -19,6 +19,11 @@
 #define MG_PROTO_ID_MAX 40
 #define MG_PROTO_NAME_MAX 32
 #define MG_PROTO_CLIENTS_MAX 16
+#define MG_PROTO_ADDR_MAX 15 /* a Bluetooth address of 14 digits, and a NUL */
+
+/* Where the daemon plays: by itself, on the sound card, or on one Bluetooth
+ * audio device. */
+enum { MG_OUTPUT_AUTO, MG_OUTPUT_CARD, MG_OUTPUT_DEVICE };
 
 enum {
 	MG_MSG_PLAY = 1,
@@ -28,7 +33,8 @@ enum {
 	MG_MSG_LIST,
 	MG_MSG_STATE,
 	MG_MSG_SET,
-	MG_MSG_OK
+	MG_MSG_OK,
+	MG_MSG_OUTPUT
 };
 
 typedef struct {
@@ -61,6 +67,8 @@ typedef struct {
 			int32_t output_open;
 			float rms_db; /* the mix, since the last LIST */
 			float peak_db;
+			int32_t output_mode;		     /* MG_OUTPUT_* */
+			char output_addr[MG_PROTO_ADDR_MAX]; /* of the device */
 			mg_client_info clients[MG_PROTO_CLIENTS_MAX];
 		} state;
 		struct {
@@ -68,6 +76,11 @@ typedef struct {
 			int32_t percent; /* -1 leaves a value unchanged */
 			int32_t muted;
 		} set;
+		struct {
+			int32_t mode;
+			char
+			    addr[MG_PROTO_ADDR_MAX]; /* MG_OUTPUT_DEVICE only */
+		} output;
 	} u;
 } mg_msg;
 
