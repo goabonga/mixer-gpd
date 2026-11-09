@@ -21,17 +21,24 @@ PLUGIN  := libasound_module_pcm_mixer.so
 
 all: $(BUILD)/mixer $(BUILD)/mixer-daemon $(BUILD)/$(PLUGIN) ## Build everything (default target).
 
-# ctui provides the interface components: an installed ctui.pc, else the
-# sibling checkout, which is built on demand.
+# ctui provides the interface components. CTUI_DIR=path (command line or
+# environment) selects that checkout, built on demand, to develop against a
+# local ctui; otherwise an installed ctui.pc is used, else the sibling
+# checkout ../ctui.
 CTUI_DIR ?= ../ctui
-ifeq ($(shell $(PKG_CONFIG) --exists ctui && echo yes),yes)
-CTUI_CFLAGS := $(shell $(PKG_CONFIG) --cflags ctui)
-CTUI_LIBS := $(shell $(PKG_CONFIG) --libs ctui)
-CTUI_DEP :=
-else
+ifneq ($(origin CTUI_DIR),file)
+CTUI_LOCAL := yes
+else ifneq ($(shell $(PKG_CONFIG) --exists ctui && echo yes),yes)
+CTUI_LOCAL := yes
+endif
+ifdef CTUI_LOCAL
 CTUI_CFLAGS := -I$(CTUI_DIR)/include
 CTUI_LIBS := $(CTUI_DIR)/build/libctui.a -lm
 CTUI_DEP := $(CTUI_DIR)/build/libctui.a
+else
+CTUI_CFLAGS := $(shell $(PKG_CONFIG) --cflags ctui)
+CTUI_LIBS := $(shell $(PKG_CONFIG) --libs ctui)
+CTUI_DEP :=
 endif
 NCURSES_CFLAGS := $(shell $(PKG_CONFIG) --cflags ncursesw)
 NCURSES_LIBS := $(shell $(PKG_CONFIG) --libs ncursesw)
@@ -194,7 +201,7 @@ help: ## Show the targets and the build options.
 		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
 		'LDFLAGS' 'Linker flags.' \
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
-		'CTUI_DIR' 'ctui checkout built when no ctui is installed (default: ../ctui).' \
+		'CTUI_DIR' 'ctui checkout; when set, used instead of the installed ctui (default: ../ctui).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
 		'SYSCONFDIR' 'Configuration directory (default: /etc).' \
 		'ALSA_PLUGIN_DIR' 'Directory of the ALSA plugin (default: PREFIX/lib/alsa-lib).' \

@@ -13,7 +13,8 @@ application its own volume and mute. The interface is built on the components of
 
 Requires a C17 compiler, GNU make, pkg-config, `alsa-lib`, `ncurses` and
 [ctui](https://github.com/goabonga/ctui), found through `ctui.pc` when installed,
-else in `../ctui` (`CTUI_DIR=...` for another place; it is built on demand).
+else in `../ctui`. `CTUI_DIR=path` always uses that checkout instead, even when
+ctui is installed, to develop against a local ctui; it is built on demand.
 Python 3 runs the command line and interface tests.
 
 ```bash

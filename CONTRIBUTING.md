@@ -13,7 +13,8 @@ its terms.
 
 You need a C17 compiler (gcc or clang), `make`, `pkg-config`, the `alsa-lib` and
 `ncurses` headers, [ctui](https://github.com/goabonga/ctui) (installed, or checked out
-next to this repository in `../ctui`), Python 3, `clang-format` and `clang-tidy`.
+next to this repository in `../ctui`; `make CTUI_DIR=path` always uses that
+checkout), Python 3, `clang-format` and `clang-tidy`.
 
 ```bash
 git clone https://github.com/goabonga/mixer-gpd.git
