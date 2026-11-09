@@ -30,7 +30,6 @@ int main(void)
 	snd_config_t *config = NULL;
 	snd_config_t *node = NULL;
 	snd_input_t *input = NULL;
-	long permission = 0;
 
 	CHECK(snd_config_top(&config) == 0);
 	CHECK(snd_input_stdio_open(&input, "routing/99-mixer.conf", "r") == 0);
@@ -48,8 +47,6 @@ int main(void)
 	CHECK(strcmp(string(config, "pcm.mixer_out.slave.format"), "S16_LE") ==
 	      0);
 	CHECK(strcmp(string(config, "pcm.mixer.type"), "mixer") == 0);
-	CHECK(strcmp(string(config, "pcm.mixer_input_raw.slave.pcm"),
-		     "hw:CARD=chtrt5645,DEV=0") == 0);
 
 	/* a Bluetooth device chosen by its address, for the daemon */
 	CHECK(strcmp(string(config, "pcm.mixer_bluetooth.type"), "plug") == 0);
@@ -73,21 +70,20 @@ int main(void)
 		      channels == 1);
 	}
 
-	/* the shared capture is private to the user */
-	CHECK(snd_config_search(config, "pcm.mixer_input_raw.ipc_key_add_uid",
-				&node) == 0);
-	CHECK(node && snd_config_get_bool(node) == 1);
-	CHECK(integer(config, "pcm.mixer_input_raw.ipc_perm", &permission) ==
+	/* recording goes through the daemon, not through a shared codec capture
+	 */
+	CHECK(strcmp(string(config, "pcm.mixer_input.type"), "plug") == 0);
+	CHECK(strcmp(string(config, "pcm.mixer_input.slave.pcm"), "mixer") ==
 	      0);
-	CHECK(permission == 0600);
-	CHECK(snd_config_search(config, "pcm.mixer_input_raw.ipc_gid", &node) <
-	      0);
+	CHECK(strcmp(string(config, "pcm.mixer_input.slave.format"),
+		     "S16_LE") == 0);
+	CHECK(snd_config_search(config, "pcm.mixer_input_raw", &node) < 0);
 
 	/* no loopback, dmix or softvol chain */
 	CHECK(snd_config_search(config, "pcm.mixer_mix", &node) < 0);
 	CHECK(snd_config_search(config, "pcm.mixer_monitor", &node) < 0);
 	CHECK(snd_config_search(config, "pcm.mixer_app1", &node) < 0);
 	snd_config_delete(config);
-	return check_finish("routing: default through mixer, per-user "
-			    "capture, no loopback chain");
+	return check_finish("routing: default through mixer for playback "
+			    "and capture, no loopback chain");
 }
