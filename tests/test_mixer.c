@@ -140,6 +140,53 @@ static void test_volume_math(void)
 	CHECK(mg_volume_percent(0, 0, 0) == 0);
 }
 
+static void test_output_choice(mg_mixer *m)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+
+	/* the daemon plays by itself until a choice is made */
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0);
+	CHECK(strcmp(label, "Auto") == 0);
+
+	/* the next choice: the card, each device, then automatic again */
+	CHECK(mg_output_next(m) == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Card") == 0);
+	CHECK(mg_output_next(m) == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Headset") == 0);
+	CHECK(mg_output_next(m) == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Speaker") == 0);
+	CHECK(mg_output_next(m) == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Auto") == 0);
+
+	/* by name: case does not matter, "Bluetooth " is optional, and the
+	 * address works */
+	CHECK(mg_output_set(m, "CARD") == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Card") == 0);
+	CHECK(mg_output_set(m, "demo speaker") == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Speaker") == 0);
+	CHECK(mg_output_set(m, "Bluetooth Demo Headset") == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Headset") == 0);
+	CHECK(mg_output_set(m, "AABBCCDDEEFF01") == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Speaker") == 0);
+	CHECK(mg_output_set(m, "auto") == 0);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Auto") == 0);
+
+	/* a device that is not there changes nothing */
+	CHECK(mg_output_set(m, "Nope") == -ENOENT);
+	CHECK(mg_output_set(m, "") == -ENOENT);
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Auto") == 0);
+}
+
 int main(void)
 {
 	mg_mixer *m = NULL;
@@ -148,12 +195,13 @@ int main(void)
 	if (m) {
 		test_outputs_and_inputs(m);
 		test_bluetooth(m);
+		test_output_choice(m);
 		test_players(m);
 		CHECK(mg_refresh(m) == 0);
 	}
 	mg_close(m);
 	mg_close(NULL);
 	test_volume_math();
-	return check_finish(
-	    "mixer: demo, clamping, mute, bluetooth, players and volume math");
+	return check_finish("mixer: demo, clamping, mute, bluetooth, output, "
+			    "players and volume math");
 }

@@ -47,6 +47,25 @@ int mg_change(mg_mixer *mixer, size_t index, int delta, bool toggle);
 /* Reads the daemon again and handles the ALSA events. */
 int mg_refresh(mg_mixer *mixer);
 
+/* Room for the label of an output. */
+#define MG_OUTPUT_LABEL_MAX 96
+
+/*
+ * Where the daemon plays: "Auto", "Card" or the name of a Bluetooth device.
+ * -ENOTCONN when the daemon is not running.
+ */
+int mg_output_label(const mg_mixer *mixer, char *buffer, size_t size);
+
+/* Chooses the next output: Auto, Card, each Bluetooth device, Auto... */
+int mg_output_next(mg_mixer *mixer);
+
+/*
+ * Chooses the output by name: "auto", "card", or a Bluetooth device by its
+ * name (with or without "Bluetooth ") or by its address. -ENOENT for a device
+ * that is not there, -ENOTCONN when the daemon is not running.
+ */
+int mg_output_set(mg_mixer *mixer, const char *what);
+
 /* Level of what the daemon plays, when it is running; false otherwise. */
 bool mg_output_level(const mg_mixer *mixer, double *rms_db, double *peak_db,
 		     bool *clipping);

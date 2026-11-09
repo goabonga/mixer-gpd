@@ -167,6 +167,19 @@ def test_bluetooth_absent():
         assert time.monotonic() - started < 2, 'a missing daemon must not make the command wait'
 
 
+def test_output_demo():
+    assert run('--demo', '--get-output').stdout == 'Auto\n'
+    assert run('--demo', '--set-output', 'card').stdout == 'Card\n'
+    assert run('--demo', '--set-output', 'AUTO').stdout == 'Auto\n'
+    assert run('--demo', '--set-output', 'Demo Speaker').stdout == 'Demo Speaker\n'
+    assert run('--demo', '--set-output', 'Bluetooth Demo Headset').stdout == 'Demo Headset\n'
+    assert run('--demo', '--set-output', 'aabbccddeeff01').stdout == 'Demo Speaker\n'
+    missing = run('--demo', '--set-output', 'Nope')
+    assert missing.returncode == 1 and missing.stdout == ''
+    assert 'Cannot choose the output' in missing.stderr
+    assert run('--demo', '--set-output').returncode == 2  # no value
+
+
 def test_arguments():
     assert run('--help').returncode == 0
     assert run('--version').stdout.startswith('mixer ')
@@ -197,4 +210,4 @@ if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('cli: list, get, set, arguments, audio info and a missing state passed')
+    print('cli: list, get, set, output, arguments, audio info and a missing state passed')

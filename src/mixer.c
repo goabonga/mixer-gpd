@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define FIXED 8
 #define INPUT_FIRST 4 /* names[4..] are capture controls */
@@ -303,6 +304,94 @@ int mg_refresh(mg_mixer *m)
 		return 0;
 	refresh_daemon(m);
 	return snd_mixer_handle_events(m->handle);
+}
+
+/* Index of the Bluetooth device the daemon was asked to play on, or -1. */
+static long chosen_device(const mg_mixer *m)
+{
+	for (size_t i = 0; i < m->device_count; i++)
+		if (!strcasecmp(m->devices[i].addr, m->daemon.output_addr))
+			return (long)i;
+	return -1;
+}
+
+int mg_output_label(const mg_mixer *m, char *buffer, size_t size)
+{
+	long device;
+
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	switch (m->daemon.output_mode) {
+	case MG_OUTPUT_CARD:
+		snprintf(buffer, size, "Card");
+		break;
+	case MG_OUTPUT_DEVICE:
+		device = chosen_device(m);
+		if (device >= 0 && m->devices[device].name[0])
+			snprintf(buffer, size, "%s", m->devices[device].name);
+		else
+			snprintf(buffer, size, "%s", m->daemon.output_addr);
+		break;
+	default:
+		snprintf(buffer, size, "Auto");
+	}
+	return 0;
+}
+
+/* Asks the daemon (the demo only remembers it) and shows the choice at once. */
+static int set_output(mg_mixer *m, int mode, const char *address)
+{
+	int rc = 0;
+
+	if (!m->demo)
+		rc = mg_client_set_output(m->client, mode, address);
+	if (rc < 0)
+		return rc;
+	m->daemon.output_mode = mode;
+	snprintf(m->daemon.output_addr, sizeof(m->daemon.output_addr), "%s",
+		 address ? address : "");
+	return 0;
+}
+
+int mg_output_next(mg_mixer *m)
+{
+	long device = chosen_device(m);
+	size_t current = 0; /* 0 Auto, 1 Card, 2 + i the device i */
+	size_t next;
+
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (m->daemon.output_mode == MG_OUTPUT_CARD)
+		current = 1;
+	else if (m->daemon.output_mode == MG_OUTPUT_DEVICE && device >= 0)
+		current = 2 + (size_t)device;
+	next = (current + 1) % (2 + m->device_count);
+	if (next == 0)
+		return set_output(m, MG_OUTPUT_AUTO, NULL);
+	if (next == 1)
+		return set_output(m, MG_OUTPUT_CARD, NULL);
+	return set_output(m, MG_OUTPUT_DEVICE, m->devices[next - 2].addr);
+}
+
+int mg_output_set(mg_mixer *m, const char *what)
+{
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (!strcasecmp(what, "auto"))
+		return set_output(m, MG_OUTPUT_AUTO, NULL);
+	if (!strcasecmp(what, "card"))
+		return set_output(m, MG_OUTPUT_CARD, NULL);
+	for (size_t i = 0; i < m->device_count; i++) {
+		const char *full = m->device_names[i];
+
+		if (!strcasecmp(what, m->devices[i].addr) ||
+		    !strcasecmp(what, m->devices[i].name) ||
+		    !strcasecmp(what, full) ||
+		    !strcasecmp(what, full + strlen("Bluetooth ")))
+			return set_output(m, MG_OUTPUT_DEVICE,
+					  m->devices[i].addr);
+	}
+	return -ENOENT;
 }
 
 bool mg_output_level(const mg_mixer *m, double *rms_db, double *peak_db,
