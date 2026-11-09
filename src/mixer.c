@@ -394,6 +394,82 @@ int mg_output_set(mg_mixer *m, const char *what)
 	return -ENOENT;
 }
 
+/* Index of the Bluetooth device whose microphone was chosen, or -1. */
+static long chosen_microphone(const mg_mixer *m)
+{
+	for (size_t i = 0; i < m->device_count; i++)
+		if (!strcasecmp(m->devices[i].addr, m->daemon.input_addr))
+			return (long)i;
+	return -1;
+}
+
+int mg_input_label(const mg_mixer *m, char *buffer, size_t size)
+{
+	long device;
+
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (m->daemon.input_mode != MG_INPUT_DEVICE) {
+		snprintf(buffer, size, "Card");
+		return 0;
+	}
+	device = chosen_microphone(m);
+	if (device >= 0 && m->devices[device].name[0])
+		snprintf(buffer, size, "%s", m->devices[device].name);
+	else
+		snprintf(buffer, size, "%s", m->daemon.input_addr);
+	return 0;
+}
+
+static int set_input(mg_mixer *m, int mode, const char *address)
+{
+	int rc = 0;
+
+	if (!m->demo)
+		rc = mg_client_set_input(m->client, mode, address);
+	if (rc < 0)
+		return rc;
+	m->daemon.input_mode = mode;
+	snprintf(m->daemon.input_addr, sizeof(m->daemon.input_addr), "%s",
+		 address ? address : "");
+	return 0;
+}
+
+int mg_input_next(mg_mixer *m)
+{
+	long device = chosen_microphone(m);
+	size_t current = 0; /* 0 the card, 1 + i the device i */
+	size_t next;
+
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (m->daemon.input_mode == MG_INPUT_DEVICE && device >= 0)
+		current = 1 + (size_t)device;
+	next = (current + 1) % (1 + m->device_count);
+	if (next == 0)
+		return set_input(m, MG_INPUT_CARD, NULL);
+	return set_input(m, MG_INPUT_DEVICE, m->devices[next - 1].addr);
+}
+
+int mg_input_set(mg_mixer *m, const char *what)
+{
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (!strcasecmp(what, "card"))
+		return set_input(m, MG_INPUT_CARD, NULL);
+	for (size_t i = 0; i < m->device_count; i++) {
+		const char *full = m->device_names[i];
+
+		if (!strcasecmp(what, m->devices[i].addr) ||
+		    !strcasecmp(what, m->devices[i].name) ||
+		    !strcasecmp(what, full) ||
+		    !strcasecmp(what, full + strlen("Bluetooth ")))
+			return set_input(m, MG_INPUT_DEVICE,
+					 m->devices[i].addr);
+	}
+	return -ENOENT;
+}
+
 bool mg_output_level(const mg_mixer *m, double *rms_db, double *peak_db,
 		     bool *clipping)
 {

@@ -38,6 +38,8 @@ static void usage(FILE *f)
 	      "--get-output prints where mixer-daemon plays; --set-output "
 	      "auto|card|DEVICE chooses it (a Bluetooth device by name or "
 	      "address).\n"
+	      "--get-input prints the microphone it records; --set-input "
+	      "card|DEVICE chooses it.\n"
 	      "1 output; 2 input; Tab switches; up/down select; +/- volume; "
 	      "m mute; o output; q quit.\n",
 	      f);
@@ -146,7 +148,9 @@ typedef struct {
 	const char *set;
 	const char *action;
 	const char *set_output;
+	const char *set_input;
 	bool get_output;
+	bool get_input;
 	const char *store;
 	const char *restore;
 	bool demo;
@@ -171,6 +175,8 @@ static int parse_options(int argc, char **argv, options *o)
 	    {"set", required_argument, NULL, 's'},
 	    {"get-output", no_argument, NULL, 'G'},
 	    {"set-output", required_argument, NULL, 'S'},
+	    {"get-input", no_argument, NULL, 'I'},
+	    {"set-input", required_argument, NULL, 'N'},
 	    {"store", required_argument, NULL, 't'},
 	    {"restore", required_argument, NULL, 'r'},
 	    {"audio-info", no_argument, NULL, 'a'},
@@ -222,6 +228,12 @@ static int parse_options(int argc, char **argv, options *o)
 			break;
 		case 'S':
 			o->set_output = optarg;
+			break;
+		case 'I':
+			o->get_input = true;
+			break;
+		case 'N':
+			o->set_input = optarg;
 			break;
 		case 't':
 			o->store = optarg;
@@ -339,6 +351,25 @@ static int run_output(mg_mixer *m, const char *what)
 	return 0;
 }
 
+/* Chooses (when what is given) and prints the microphone the daemon records. */
+static int run_input(mg_mixer *m, const char *what)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+	int rc = mg_refresh(m);
+
+	if (rc >= 0 && what)
+		rc = mg_input_set(m, what);
+	if (rc >= 0)
+		rc = mg_input_label(m, label, sizeof(label));
+	if (rc < 0) {
+		fprintf(stderr, "Cannot %s the microphone: %s\n",
+			what ? "choose" : "read", mg_error(rc));
+		return 1;
+	}
+	puts(label);
+	return 0;
+}
+
 /* The PCM of the IN meter when none is given: the mixer_input route of the
  * installed ALSA configuration, else plughw: of the card. */
 static void choose_input(options *o, char *buffer, size_t size)
@@ -377,6 +408,8 @@ static int run(options *o, const set_action *a)
 		rc = i >= 0 ? 0 : 1;
 	} else if (o->get_output || o->set_output) {
 		rc = run_output(m, o->set_output);
+	} else if (o->get_input || o->set_input) {
+		rc = run_input(m, o->set_input);
 	} else if (o->set) {
 		rc = run_set(m, o, a);
 	} else if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {

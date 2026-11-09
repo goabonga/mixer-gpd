@@ -140,6 +140,43 @@ static void test_volume_math(void)
 	CHECK(mg_volume_percent(0, 0, 0) == 0);
 }
 
+static void test_input_choice(mg_mixer *m)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+
+	/* the microphone of the card until a choice is made, then each device
+	 */
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0);
+	CHECK(strcmp(label, "Card") == 0);
+	CHECK(mg_input_next(m) == 0);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Headset") == 0);
+	CHECK(mg_input_next(m) == 0);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Speaker") == 0);
+	CHECK(mg_input_next(m) == 0);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Card") == 0);
+
+	CHECK(mg_input_set(m, "bluetooth demo headset") == 0);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Headset") == 0);
+	CHECK(mg_input_set(m, "AABBCCDDEEFF01") == 0);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Demo Speaker") == 0);
+	CHECK(mg_input_set(m, "CARD") == 0);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Card") == 0);
+	/* "auto" is for the output only; an unknown device changes nothing */
+	CHECK(mg_input_set(m, "auto") == -ENOENT);
+	CHECK(mg_input_set(m, "Nope") == -ENOENT);
+	CHECK(mg_input_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Card") == 0);
+	/* the output is a choice of its own */
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Auto") == 0);
+}
+
 static void test_output_choice(mg_mixer *m)
 {
 	char label[MG_OUTPUT_LABEL_MAX];
@@ -196,6 +233,7 @@ int main(void)
 		test_outputs_and_inputs(m);
 		test_bluetooth(m);
 		test_output_choice(m);
+		test_input_choice(m);
 		test_players(m);
 		CHECK(mg_refresh(m) == 0);
 	}
@@ -203,5 +241,5 @@ int main(void)
 	mg_close(NULL);
 	test_volume_math();
 	return check_finish("mixer: demo, clamping, mute, bluetooth, output, "
-			    "players and volume math");
+			    "input, players and volume math");
 }

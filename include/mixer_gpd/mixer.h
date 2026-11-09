@@ -66,6 +66,18 @@ int mg_output_next(mg_mixer *mixer);
  */
 int mg_output_set(mg_mixer *mixer, const char *what);
 
+/*
+ * Which microphone the daemon records: "Card" or the name of a Bluetooth
+ * device. -ENOTCONN when the daemon is not running.
+ */
+int mg_input_label(const mg_mixer *mixer, char *buffer, size_t size);
+
+/* Chooses the next microphone: the card, then each Bluetooth device. */
+int mg_input_next(mg_mixer *mixer);
+
+/* By name: "card", or a Bluetooth device as for mg_output_set. */
+int mg_input_set(mg_mixer *mixer, const char *what);
+
 /* Level of what the daemon plays, when it is running; false otherwise. */
 bool mg_output_level(const mg_mixer *mixer, double *rms_db, double *peak_db,
 		     bool *clipping);

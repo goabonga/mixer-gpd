@@ -180,6 +180,18 @@ def test_output_demo():
     assert run('--demo', '--set-output').returncode == 2  # no value
 
 
+def test_input_demo():
+    assert run('--demo', '--get-input').stdout == 'Card\n'
+    assert run('--demo', '--set-input', 'Demo Headset').stdout == 'Demo Headset\n'
+    assert run('--demo', '--set-input', 'aabbccddeeff01').stdout == 'Demo Speaker\n'
+    assert run('--demo', '--set-input', 'card').stdout == 'Card\n'
+    for value in ('auto', 'Nope'):  # automatic is for the output only
+        refused = run('--demo', '--set-input', value)
+        assert refused.returncode == 1 and refused.stdout == '', value
+        assert 'Cannot choose the microphone' in refused.stderr
+    assert run('--demo', '--set-input').returncode == 2  # no value
+
+
 def test_arguments():
     assert run('--help').returncode == 0
     assert run('--version').stdout.startswith('mixer ')
@@ -210,4 +222,4 @@ if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('cli: list, get, set, output, arguments, audio info and a missing state passed')
+    print('cli: list, get, set, output, input, arguments, audio info and a missing state passed')
