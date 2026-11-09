@@ -17,7 +17,7 @@ SOURCES := $(wildcard src/*.c include/mixer_gpd/*.h tests/*.c)
 BUILD   := build
 PLUGIN  := libasound_module_pcm_mixer.so
 
-.PHONY: all help test format format-check lint clean install
+.PHONY: all help test format format-check lint clean install uninstall
 
 all: $(BUILD)/mixer $(BUILD)/mixer-daemon $(BUILD)/$(PLUGIN) ## Build everything (default target).
 
@@ -160,6 +160,18 @@ ifeq ($(DESTDIR),)
 	# Create the user of the daemon and load the units at once; a failure
 	# (no systemd, not root) only means these steps are left to the user.
 	-systemd-sysusers $(PREFIX)/lib/sysusers.d/mixer.conf
+	-systemctl daemon-reload
+endif
+
+uninstall: ## Remove the files installed under PREFIX.
+	rm -f $(DESTDIR)$(PREFIX)/bin/mixer $(DESTDIR)$(PREFIX)/bin/mixer-daemon
+	rm -f $(DESTDIR)$(ALSA_PLUGIN_DIR)/$(PLUGIN)
+	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/system/mixer-daemon.socket
+	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/system/mixer-daemon.service
+	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/system/mixer-state.service
+	rm -f $(DESTDIR)$(PREFIX)/lib/sysusers.d/mixer.conf
+	rm -f $(DESTDIR)$(SYSCONFDIR)/alsa/conf.d/99-mixer.conf
+ifeq ($(DESTDIR),)
 	-systemctl daemon-reload
 endif
 

@@ -16,6 +16,9 @@ make
 `make install` installs the binary under `$(PREFIX)/bin` (default
 `/usr/local`), honouring `DESTDIR`. `-Werror` is on by default; pass
 `WERROR=` to build with warnings only (what a package build does).
+`make uninstall` removes the files `make install` put there. Without `DESTDIR`, `make
+install` also creates the user `mixer` (`systemd-sysusers`) and both reload systemd;
+`make uninstall` keeps that user and `/var/lib/mixer`.
 
 ## Tests
 
