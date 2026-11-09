@@ -218,11 +218,10 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.tag }}
           persist-credentials: false
-      - name: Fetch ctui
-        run: |
-          git init ../ctui
-          git -C ../ctui fetch --depth 1 https://github.com/goabonga/ctui.git 5ed38af2e71f7d844fac05bac6e69c2689552c7c # v0.1.0
-          git -C ../ctui checkout --detach FETCH_HEAD
+      - name: Install ctui
+        env:
+          CTUI_TAG: ${{ vars.CTUI_TAG }}
+        run: scripts/install-ctui.sh "$CTUI_TAG"
       - name: Build and test the tagged source
         shell: bash
         run: |
