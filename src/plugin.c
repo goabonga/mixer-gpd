@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
-/* ALSA PCM plugin "mixer": plays through mixer-daemon. */
+/* ALSA PCM plugin "mixer": plays and records through mixer-daemon. */
 
 #include "mixer_gpd/proto.h"
 #include "mixer_gpd/ring.h"
@@ -25,6 +25,8 @@
 
 typedef struct {
 	snd_pcm_ioplug_t io;
+	bool capture; /* the daemon fills the ring and the application reads it
+		       */
 	char path[256];
 	mg_ring *ring;
 	size_t size;
@@ -144,7 +146,7 @@ static int map_ring(mixer *pm, int memory, uint32_t frames)
 static int request_ring(mixer *pm)
 {
 	mg_msg request = {.version = MG_PROTO_VERSION,
-			  .type = MG_MSG_PLAY,
+			  .type = pm->capture ? MG_MSG_CAPTURE : MG_MSG_PLAY,
 			  .u.play = {(uint32_t)pm->io.buffer_size}};
 	mg_msg reply;
 	int memory = -1;
@@ -194,6 +196,8 @@ static int connect_stream(mixer *pm)
 		return rc;
 	}
 	close(sock);
+	if (pm->capture)
+		return 0; /* nothing to copy: the application reads the ring */
 	atomic_store(&pm->stop_pump, false);
 	if (pthread_create(&pm->pump, NULL, pump, pm) != 0) {
 		release_ring(pm);
@@ -238,6 +242,40 @@ static snd_pcm_sframes_t px_pointer(snd_pcm_ioplug_t *io)
 			: (snd_pcm_sframes_t)mg_ring_position(pm->ring);
 }
 
+/* Recording: the position is how much the daemon wrote, wrapped. */
+static snd_pcm_sframes_t px_capture_pointer(snd_pcm_ioplug_t *io)
+{
+	mixer *pm = io->private_data;
+
+	if (!pm->ring)
+		return 0;
+	check_peer(pm);
+	return pm->gone ? -ENODEV
+			: (snd_pcm_sframes_t)(atomic_load(&pm->ring->written) %
+					      io->buffer_size);
+}
+
+/* Recording: copies what the daemon wrote into the application's buffer. */
+static snd_pcm_sframes_t px_transfer(snd_pcm_ioplug_t *io,
+				     const snd_pcm_channel_area_t *areas,
+				     snd_pcm_uframes_t offset,
+				     snd_pcm_uframes_t size)
+{
+	mixer *pm = io->private_data;
+	int16_t *destination =
+	    (int16_t *)((char *)areas->addr +
+			(areas->first + areas->step * offset) / 8);
+	uint32_t got;
+
+	if (!pm->ring || pm->gone)
+		return -ENODEV;
+	got = mg_ring_read(pm->ring, destination, (uint32_t)size);
+	if (got < size)
+		memset(destination + 2 * (size_t)got, 0,
+		       (size - got) * MG_RING_FRAME_BYTES);
+	return (snd_pcm_sframes_t)size;
+}
+
 static int px_drain(snd_pcm_ioplug_t *io)
 {
 	mixer *pm = io->private_data;
@@ -271,6 +309,10 @@ static int px_poll_revents(snd_pcm_ioplug_t *io, struct pollfd *pfds,
 	*revents = 0;
 	if (pm->gone) {
 		*revents = POLLERR;
+	} else if (pm->capture) {
+		/* a period of what the microphone gave is waiting */
+		if (pm->ring && mg_ring_available(pm->ring) >= io->period_size)
+			*revents = POLLIN;
 	} else if (!pm->ring) {
 		*revents = POLLOUT;
 	} else {
@@ -310,6 +352,17 @@ static const snd_pcm_ioplug_callback_t callbacks = {
     .hw_free = px_hw_free,
     .prepare = px_prepare,
     .drain = px_drain,
+    .poll_revents = px_poll_revents,
+};
+
+static const snd_pcm_ioplug_callback_t capture_callbacks = {
+    .start = px_start,
+    .stop = px_stop,
+    .pointer = px_capture_pointer,
+    .transfer = px_transfer,
+    .close = px_close,
+    .hw_free = px_hw_free,
+    .prepare = px_prepare,
     .poll_revents = px_poll_revents,
 };
 
@@ -378,14 +431,13 @@ SND_PCM_PLUGIN_DEFINE_FUNC(mixer)
 	mixer *pm;
 	int rc;
 
-	if (stream != SND_PCM_STREAM_PLAYBACK)
-		return -EINVAL;
 	rc = parse_config(conf, &server);
 	if (rc < 0)
 		return rc;
 	pm = calloc(1, sizeof(*pm));
 	if (!pm)
 		return -ENOMEM;
+	pm->capture = stream == SND_PCM_STREAM_CAPTURE;
 	if (server)
 		snprintf(pm->path, sizeof(pm->path), "%s", server);
 	else if (!mg_proto_path(pm->path, sizeof(pm->path))) {
@@ -401,9 +453,9 @@ SND_PCM_PLUGIN_DEFINE_FUNC(mixer)
 	pm->io.version = SND_PCM_IOPLUG_VERSION;
 	pm->io.name = "mixer";
 	pm->io.poll_events = POLLIN;
-	/* pseudo mmap, see pump() */
-	pm->io.mmap_rw = 1;
-	pm->io.callback = &callbacks;
+	/* pseudo mmap, see pump(); a recording is read through transfer */
+	pm->io.mmap_rw = pm->capture ? 0 : 1;
+	pm->io.callback = pm->capture ? &capture_callbacks : &callbacks;
 	pm->io.private_data = pm;
 	rc = snd_pcm_ioplug_create(&pm->io, name, stream, mode);
 	if (rc < 0) {

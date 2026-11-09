@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #define PERIOD 480u
+#define MICROPHONE 2500
 #define CAPTURE_FRAMES (48000u * 6u)
 
 static mg_server *server;
@@ -41,6 +42,14 @@ static void *serve(void *unused)
 		unsigned int n;
 
 		mg_server_service(server);
+		/* the microphone: a constant, for whoever is recording */
+		if (mg_server_capturing(server) > 0) {
+			int16_t mic[2 * (size_t)PERIOD];
+
+			for (size_t i = 0; i < 2 * (size_t)PERIOD; i++)
+				mic[i] = MICROPHONE;
+			mg_server_capture_feed(server, mic, PERIOD);
+		}
 		running = mg_server_running(server) > 0;
 		mg_server_mix(server, block, PERIOD);
 		n = atomic_load(&captured_frames);
@@ -185,6 +194,62 @@ static void test_plug(void)
 	CHECK(abs(peak - remembered) <= 3);
 }
 
+/* Recording: what the daemon gives arrives in the application's buffer, in
+ * the format asked for, and the stream is no player of the list. */
+static void test_capture(int control)
+{
+	snd_pcm_t *pcm = NULL;
+	int16_t frames[2 * 2400];
+	snd_pcm_sframes_t n;
+	size_t heard = 0;
+
+	CHECK(snd_pcm_open(&pcm, "pm_test", SND_PCM_STREAM_CAPTURE, 0) == 0);
+	if (!pcm)
+		return;
+	CHECK(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE,
+				 SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1,
+				 200000) == 0);
+	CHECK(snd_pcm_start(pcm) == 0);
+	for (int tries = 0; tries < 20 && heard < 2400; tries++) {
+		n = snd_pcm_readi(pcm, frames + 2 * heard, 2400 - heard);
+		if (n < 0)
+			n = snd_pcm_recover(pcm, (int)n, 1);
+		CHECK(n >= 0);
+		if (n < 0)
+			break;
+		heard += (size_t)n;
+	}
+	CHECK(heard == 2400);
+	for (size_t i = 0; i < 2 * heard; i++)
+		CHECK(frames[i] == MICROPHONE);
+	CHECK(list(control).u.state.count == 0);
+	CHECK(snd_pcm_close(pcm) == 0);
+
+	/* through plug, mono at 16 kHz */
+	CHECK(snd_pcm_open(&pcm, "pm_plug", SND_PCM_STREAM_CAPTURE, 0) == 0);
+	if (!pcm)
+		return;
+	CHECK(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE,
+				 SND_PCM_ACCESS_RW_INTERLEAVED, 1, 16000, 1,
+				 200000) == 0);
+	CHECK(snd_pcm_start(pcm) == 0);
+	heard = 0;
+	for (int tries = 0; tries < 20 && heard < 800; tries++) {
+		n = snd_pcm_readi(pcm, frames + heard, 800 - heard);
+		if (n < 0)
+			n = snd_pcm_recover(pcm, (int)n, 1);
+		CHECK(n >= 0);
+		if (n < 0)
+			break;
+		heard += (size_t)n;
+	}
+	CHECK(heard == 800);
+	/* the converter settles: the middle of the buffer is the constant */
+	for (size_t i = 200; i < 800; i++)
+		CHECK(abs(frames[i] - MICROPHONE) <= 3);
+	CHECK(snd_pcm_close(pcm) == 0);
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/mg_plugin_XXXXXX";
@@ -217,8 +282,6 @@ int main(int argc, char **argv)
 	control = mg_proto_connect(socket_path);
 	CHECK(control >= 0);
 
-	/* Only playback exists; capture is refused. */
-	CHECK(snd_pcm_open(&pcm, "pm_test", SND_PCM_STREAM_CAPTURE, 0) < 0);
 	CHECK(snd_pcm_open(&pcm, "pm_test", SND_PCM_STREAM_PLAYBACK, 0) == 0);
 	CHECK(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE,
 				 SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 0,
@@ -239,6 +302,7 @@ int main(int argc, char **argv)
 	state = list(control);
 	CHECK(state.u.state.count == 0);
 	test_plug();
+	test_capture(control);
 
 	/* Without a daemon the stream cannot be prepared and the error reaches
 	 * the application. */
@@ -257,5 +321,6 @@ int main(int argc, char **argv)
 	unlink(config);
 	rmdir(dir);
 	return check_finish("ALSA plugin: stream, id, live volume, plug "
-			    "conversion, remembered volume, missing daemon");
+			    "conversion, remembered volume, recording, missing "
+			    "daemon");
 }
