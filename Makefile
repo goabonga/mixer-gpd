@@ -14,6 +14,7 @@ SANITIZE ?= address,undefined
 # -fno-pie -no-pie: on linux-hardened a PIE lands inside the ASan shadow range.
 SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all)
 SOURCES := $(wildcard src/*.c include/mixer_gpd/*.h tests/*.c)
+HEADERS := $(wildcard include/mixer_gpd/*.h)
 BUILD   := build
 PLUGIN  := libasound_module_pcm_mixer.so
 
@@ -51,7 +52,7 @@ ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
 
 MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
 
-$(BUILD)/mixer: $(MIXER_OBJECT_SOURCES) include/mixer_gpd/*.h $(CTUI_DEP) | $(BUILD)
+$(BUILD)/mixer: $(MIXER_OBJECT_SOURCES) $(HEADERS) $(CTUI_DEP) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(LDFLAGS) -o $@ \
 		$(MIXER_OBJECT_SOURCES) $(CTUI_LIBS) $(NCURSES_LIBS) $(ALSA_LIBS) -lm -pthread
 
@@ -60,11 +61,11 @@ ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
 
 DAEMON_SOURCES := src/daemon.c src/server.c src/proto.c src/ring.c src/engine.c src/bluetooth.c
 
-$(BUILD)/mixer-daemon: $(DAEMON_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/mixer-daemon: $(DAEMON_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -o $@ \
 		$(DAEMON_SOURCES) $(ALSA_LIBS) -lm
 
-$(BUILD)/$(PLUGIN): $(PLUGIN_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/$(PLUGIN): $(PLUGIN_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -fPIC -DPIC -shared \
 		-o $@ $(PLUGIN_SOURCES) $(ALSA_LIBS) -pthread
 
@@ -118,35 +119,35 @@ $(BUILD)/test_server: tests/test_server.c $(SERVER_SOURCES) include/mixer_gpd/se
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_server.c $(SERVER_SOURCES) -lm
 
-$(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_daemon.c src/proto.c src/ring.c
 
-$(BUILD)/test_plugin: tests/test_plugin.c $(SERVER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_plugin: tests/test_plugin.c $(SERVER_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_plugin.c $(SERVER_SOURCES) $(ALSA_LIBS) -lm -pthread
 
-$(BUILD)/test_client: tests/test_client.c src/client.c $(SERVER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_client: tests/test_client.c src/client.c $(SERVER_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_client.c src/client.c $(SERVER_SOURCES) -lm -pthread
 
 WRAPS := -Wl,--wrap=snd_hctl_elem_info,--wrap=snd_ctl_elem_info_get_count,--wrap=snd_ctl_elem_info_get_type,--wrap=snd_hctl_elem_read,--wrap=snd_hctl_elem_write
 
-$(BUILD)/test_route_switch: tests/test_route_switch.c src/route_switch.c include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_route_switch: tests/test_route_switch.c src/route_switch.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) $(WRAPS) -o $@ tests/test_route_switch.c src/route_switch.c $(ALSA_LIBS)
 
 MIXER_SOURCES := src/mixer.c src/route_switch.c src/client.c src/proto.c src/bluetooth.c
 
-$(BUILD)/test_mixer: tests/test_mixer.c $(MIXER_SOURCES) include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_mixer: tests/test_mixer.c $(MIXER_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_mixer.c $(MIXER_SOURCES) $(ALSA_LIBS)
 
-$(BUILD)/test_state: tests/test_state.c src/state.c include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_state: tests/test_state.c src/state.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_state.c src/state.c $(ALSA_LIBS)
 
-$(BUILD)/test_meter: tests/test_meter.c src/meter.c include/mixer_gpd/*.h | $(BUILD)
+$(BUILD)/test_meter: tests/test_meter.c src/meter.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -Wl,--wrap=snd_pcm_start,--wrap=snd_pcm_readi -o $@ \
 		tests/test_meter.c src/meter.c $(ALSA_LIBS) -lm -pthread
