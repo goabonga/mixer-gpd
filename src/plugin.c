@@ -425,6 +425,13 @@ static int parse_config(snd_config_t *conf, const char **server)
 	return 0;
 }
 
+/* The ALSA macros fix the signature, whose root parameter is unused, and
+ * end the plugin symbol with a semicolon of their own. */
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wextra-semi"
+#endif
 SND_PCM_PLUGIN_DEFINE_FUNC(mixer)
 {
 	const char *server = NULL;
@@ -474,3 +481,6 @@ SND_PCM_PLUGIN_DEFINE_FUNC(mixer)
 }
 
 SND_PCM_PLUGIN_SYMBOL(mixer)
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
