@@ -96,15 +96,6 @@ $(BUILD)/test_ring: tests/test_ring.c src/ring.c include/mixer_gpd/ring.h | $(BU
 		$(LDFLAGS) -o $@ \
 		tests/test_ring.c src/ring.c -pthread
 
-format: ## Format the sources with clang-format.
-	clang-format -i $(SOURCES)
-
-format-check: ## Fail when a source is not formatted.
-	clang-format --dry-run -Werror $(SOURCES)
-
-lint: $(CTUI_DEP) ## Run clang-tidy on the sources.
-	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -std=c17 -Iinclude
-
 $(BUILD)/test_engine: tests/test_engine.c src/engine.c include/mixer_gpd/engine.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_engine.c src/engine.c -lm
@@ -159,6 +150,15 @@ $(BUILD)/test_bluetooth: tests/test_bluetooth.c src/bluetooth.c include/mixer_gp
 $(BUILD)/test_routing: tests/test_routing.c routing/99-mixer.conf | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_routing.c $(ALSA_LIBS)
+
+format: ## Format the sources with clang-format.
+	clang-format -i $(SOURCES)
+
+format-check: ## Fail when a source is not formatted.
+	clang-format --dry-run -Werror $(SOURCES)
+
+lint: $(CTUI_DEP) ## Run clang-tidy on the sources.
+	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -std=c17 -Iinclude
 
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
