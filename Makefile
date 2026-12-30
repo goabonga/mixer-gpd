@@ -154,10 +154,10 @@ $(BUILD)/test_routing: tests/test_routing.c routing/99-mixer.conf | $(BUILD)
 format: ## Format the sources with clang-format.
 	clang-format -i $(SOURCES)
 
-format-check: ## Fail when a source is not formatted.
+format-check: ## Check the formatting without modifying files.
 	clang-format --dry-run -Werror $(SOURCES)
 
-lint: $(CTUI_DEP) ## Run clang-tidy on the sources.
+lint: $(CTUI_DEP) ## Analyse the sources with clang-tidy.
 	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -std=c17 -Iinclude
 
 install: all ## Install under PREFIX, honouring DESTDIR.
@@ -188,7 +188,7 @@ ifeq ($(DESTDIR),)
 	-systemctl daemon-reload
 endif
 
-clean: ## Remove the build directory.
+clean: ## Remove build artifacts.
 	rm -rf $(BUILD)
 
 help: ## Show the targets and the build options.
@@ -198,13 +198,13 @@ help: ## Show the targets and the build options.
 	@printf '  %-16s %s\n' \
 		'CC' 'C compiler (default: cc).' \
 		'CFLAGS' 'C compiler flags (default: -O2 plus the required C17 flags).' \
-		'WERROR' 'Flag turning the warnings into errors (default: -Werror; empty disables it).' \
 		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
 		'LDFLAGS' 'Linker flags.' \
+		'WERROR' 'Flag turning warnings into errors (default: -Werror; empty keeps them warnings).' \
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
-		'CTUI_DIR' 'ctui checkout; when set, used instead of the installed ctui (default: ../ctui).' \
+		'CTUI_DIR' 'ctui checkout to build against (default: the installed ctui, else ../ctui).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
-		'SYSCONFDIR' 'Configuration directory (default: /etc).' \
+		'SYSCONFDIR' 'Configuration directory of the ALSA definitions (default: /etc).' \
 		'ALSA_PLUGIN_DIR' 'Directory of the ALSA plugin (default: PREFIX/lib/alsa-lib).' \
 		'DESTDIR' 'Installation staging directory.' \
 		'PYTHON' 'Python 3 executable of the command tests (default: python3).' \
