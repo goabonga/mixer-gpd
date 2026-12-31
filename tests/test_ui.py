@@ -22,10 +22,10 @@ def read_for(master, output, seconds=.3):
             output.extend(os.read(master, 65536))
 
 
-def session(term, home):
+def session(term, home, rows=24, columns=80):
     """The interface in a pseudo-terminal, reading its configuration under home."""
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
     unicode_locale = term == 'xterm-256color'
     process = subprocess.Popen([MIXER, '--demo'], stdin=slave, stdout=slave, stderr=slave,
                                env=dict(os.environ, TERM=term, XDG_CONFIG_HOME=home,
@@ -77,6 +77,51 @@ def theme(home):
         assert finish(master, process, output) == 0
         assert b'48;5;17m' in output, 'colour of the bars'
         assert b'38;5;201m' in output, 'colour of the selected frame'
+    finally:
+        stop(master, process)
+
+
+def keybindings(home):
+    """The [keybindings] table chooses the keys, and the interface names them."""
+    configure(home, '[keybindings]\nquit = "x"\nvolume_up = ["u", "Enter"]\nmute = []\ndevice = "d"\n')
+    output = bytearray()
+    master, process = session('xterm-256color', home)
+    try:
+        read_for(master, output)
+        assert b' 50%' in output and b'[d] Auto' in output and b'[o]' not in output
+        # the keys that are no longer bound do nothing, q included
+        mark = len(output)
+        os.write(master, b'+mq\x0c')
+        read_for(master, output)
+        assert process.poll() is None
+        assert b' 55%' not in output[mark:] and b'MUTED' not in output[mark:]
+        mark = len(output)
+        os.write(master, b'u\x0c')
+        read_for(master, output)
+        assert b' 55%' in output[mark:]
+        mark = len(output)
+        os.write(master, b'\r\x0c')
+        read_for(master, output)
+        assert b' 60%' in output[mark:]
+        mark = len(output)
+        os.write(master, b'd\x0c')
+        read_for(master, output)
+        assert b'[d] Card' in output[mark:]
+        # the keys left out of the file keep their default
+        mark = len(output)
+        os.write(master, b'2\x0c')
+        read_for(master, output)
+        assert b'Input / capture volume' in output[mark:]
+        assert finish(master, process, output, b'x') == 0
+    finally:
+        stop(master, process)
+    # a terminal that is too small names the key that quits
+    output = bytearray()
+    master, process = session('xterm-256color', home, 10, 40)
+    try:
+        read_for(master, output)
+        assert b'Resize to 44x12; x quits' in output
+        assert finish(master, process, output, b'x') == 0
     finally:
         stop(master, process)
 
@@ -184,7 +229,7 @@ if __name__ == '__main__':
     for terminal in ('xterm-256color', 'vt100'):
         with tempfile.TemporaryDirectory() as directory:
             drive(terminal, directory)
-    for check in (theme, invalid_configuration):
+    for check in (theme, keybindings, invalid_configuration):
         with tempfile.TemporaryDirectory() as directory:
             check(directory)
     print('ui: tabs, signal bars, gauges, keys, applications, resize and configuration passed')
