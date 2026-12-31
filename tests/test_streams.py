@@ -189,6 +189,7 @@ class Daemon:
         self.directory = directory
         self.path = os.path.join(directory, 'daemon.sock')
         self.log = os.path.join(directory, 'log')
+        self.choices = os.path.join(directory, 'choices')
         self.bluetooth = socket.socket(socket.AF_UNIX)
         self.bluetooth.bind(os.path.join(directory, 'bluetooth.sock'))
         self.bluetooth.listen(4)
@@ -209,15 +210,26 @@ class Daemon:
         self.environment = dict(os.environ, ALSA_CONFIG_PATH=os.path.join(directory, 'alsa.conf'),
                                 MIXER_SOCKET=self.path,
                                 MIXER_BLUETOOTH_SOCKET=os.path.join(directory, 'bluetooth.sock'))
+        self.streams = []
+        self.start()
+
+    def start(self):
         with open(self.log, 'w') as log:
             self.process = subprocess.Popen(
                 [DAEMON, '--socket', self.path, '--device', 'card', '--bluetooth-address-pcm', 'device',
-                 '--input-device', 'card_mic', '--bluetooth-input-address-pcm', 'device_mic'],
+                 '--input-device', 'card_mic', '--bluetooth-input-address-pcm', 'device_mic',
+                 '--state', self.choices],
                 stderr=log, env=self.environment)
         assert wait_until(lambda: self.clients)
         assert wait_until(lambda: os.path.exists(self.path))
         self.control = Connection(self.path)
-        self.streams = []
+
+    def restart(self):
+        self.clients.clear()
+        self.streams.clear()
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.path)
+        self.start()
 
     def accept(self):
         """The fake bluetooth-daemon: whoever connects gets the devices."""
@@ -551,6 +563,41 @@ def test_output_is_remembered():
         assert d.hears(HEADSET_TEXT, 1000) and len([v for v in d.played('card') if v]) == played
 
 
+def test_choices_outlive_the_daemon():
+    """The next daemon plays each application where the last one did, with its volume."""
+    with daemon((HEADSET, 'ready')) as d:
+        d.choose(ONLY_CARD)
+        player = d.player(constant(1000))
+        assert d.hears('card', 1000)
+        d.route(player, ONLY_DEVICE, HEADSET)
+        assert d.mixer('--set', player.id, 'mute').returncode == 0
+        # it is written while the daemon runs, for the day it does not end well
+        assert wait_until(lambda: os.path.exists(d.choices) and 'muted' in open(d.choices).read())
+        assert d.mixer('--set', player.id, 'unmute').returncode == 0
+        d.stop()
+        d.restart()
+        assert d.state().output_mode == ONLY_CARD
+        played = len([v for v in d.played('card') if v])
+        again = d.player(constant(1000))
+        assert again.id == player.id and d.routes()[again.id][:2] == (ONLY_DEVICE, HEADSET)
+        assert d.hears(HEADSET_TEXT, 1000), 'unmuted just before the end'
+        assert len([v for v in d.played('card') if v]) == played
+
+
+def test_foreign_choices_file():
+    """A file that is not one of the daemon is told about, and left alone."""
+    with daemon() as d:
+        d.stop()
+        with open(d.choices, 'w') as file:
+            file.write('something else\n')
+        d.restart()
+        d.choose(ONLY_CARD)
+        d.stop()
+        assert any('Cannot read ' + d.choices in line for line in d.lines())
+        with open(d.choices) as file:
+            assert file.read() == 'something else\n'
+
+
 def test_without_card():
     """No card: its applications go on in silence, and the ones of a headset are heard."""
     with daemon((HEADSET, 'ready')) as d:
@@ -654,4 +701,4 @@ if __name__ == '__main__':
         for result in [pool.submit(function) for name, function in sorted(globals().items())
                        if name.startswith('test_')]:
             result.result()
-    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones, commands and interface passed')
+    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones, choices kept, commands and interface passed')

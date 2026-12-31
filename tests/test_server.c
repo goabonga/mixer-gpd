@@ -93,6 +93,116 @@ static void feed_both(player *a, player *b, int16_t out[2 * PERIOD])
 	mg_server_mix(server, 0, out, PERIOD);
 }
 
+static void write_file(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+
+	CHECK(f && fputs(text, f) >= 0);
+	if (f)
+		fclose(f);
+}
+
+/* What the controllers chose is read back by the next daemon. */
+static void check_saved(const char *dir)
+{
+	char path[256];
+	char state[256];
+	char absent[300];
+	char address[MG_PROTO_ADDR_MAX];
+	char id[MG_PROTO_ID_MAX];
+	mg_msg ask = {.version = MG_PROTO_VERSION, .type = MG_MSG_LIST};
+	mg_msg choose = {.version = MG_PROTO_VERSION, .type = MG_MSG_OUTPUT};
+	mg_msg reply;
+	mg_server_player known;
+	player p;
+	int control;
+	int memory;
+
+	snprintf(path, sizeof(path), "%s/saved.sock", dir);
+	snprintf(state, sizeof(state), "%s/choices", dir);
+	snprintf(absent, sizeof(absent), "%s/absent/choices", dir);
+	server = mg_server_create(mg_proto_listen(path));
+	CHECK(mg_server_load(server, state) == 0 && !mg_server_unsaved(server));
+	control = mg_proto_connect(path);
+	mg_server_service(server);
+	p = connect_player(path, 4800, &reply);
+	snprintf(id, sizeof(id), "%s", p.id);
+	/* an application that comes and goes untouched leaves nothing to write
+	 */
+	close(p.fd);
+	mg_server_service(server);
+	CHECK(!mg_server_unsaved(server));
+	p = connect_player(path, 4800, &reply);
+	set(control, id, 35, 1);
+	CHECK(mg_server_unsaved(server));
+	choose.u.output.mode = MG_OUTPUT_OF_APP | MG_OUTPUT_DEVICE;
+	snprintf(choose.u.output.addr, sizeof(choose.u.output.addr), "%s",
+		 "0123456789ABCD");
+	snprintf(choose.u.output.id, sizeof(choose.u.output.id), "%s", id);
+	exchange(control, &choose, &reply, &memory);
+	CHECK(reply.type == MG_MSG_OK);
+	choose.u.output.mode = MG_OUTPUT_CARD;
+	exchange(control, &choose, &reply, &memory);
+	choose.type = MG_MSG_INPUT;
+	choose.u.input.mode = MG_INPUT_DEVICE;
+	snprintf(choose.u.input.addr, sizeof(choose.u.input.addr), "%s",
+		 "ABCDEF01234567");
+	exchange(control, &choose, &reply, &memory);
+	CHECK(reply.type == MG_MSG_OK);
+	CHECK(mg_server_save(server, state) == 0 && !mg_server_unsaved(server));
+	/* the same choice again changes nothing for an application */
+	set(control, id, 35, 1);
+	CHECK(!mg_server_unsaved(server));
+	/* a directory that is not there: an error, told once */
+	set(control, id, 36, 1);
+	CHECK(mg_server_save(server, absent) == -ENOENT);
+	CHECK(!mg_server_unsaved(server));
+	close(p.fd);
+	close(control);
+	mg_server_destroy(server);
+
+	server = mg_server_create(mg_proto_listen(path));
+	CHECK(mg_server_load(server, state) == 0 && !mg_server_unsaved(server));
+	CHECK(mg_server_output(server, address) == MG_OUTPUT_CARD);
+	CHECK(mg_server_input(server, address) == MG_INPUT_DEVICE &&
+	      strcmp(address, "ABCDEF01234567") == 0);
+	control = mg_proto_connect(path);
+	mg_server_service(server);
+	p = connect_player(path, 4800, &reply);
+	CHECK(strcmp(p.id, id) == 0);
+	exchange(control, &ask, &reply, &memory);
+	CHECK(reply.u.state.clients[0].percent == 35 &&
+	      reply.u.state.clients[0].muted == 1);
+	CHECK(mg_server_players(server, &known, 1) == 1 &&
+	      known.mode == MG_OUTPUT_DEVICE &&
+	      strcmp(known.address, "0123456789ABCD") == 0);
+	close(p.fd);
+	close(control);
+	mg_server_destroy(server);
+
+	/* lines that mean nothing are skipped, the others are read */
+	write_file(state, "# mixer-daemon choices 1\n\noutput\nfuture\tx\n"
+			  "output\tnowhere\ninput\t0123\n"
+			  "app\napp\t50\napp\t50\ton\tcard\n"
+			  "app\t101\ton\tcard\ta-1\n"
+			  "app\tx\ton\tcard\ta-2\n"
+			  "app\t50\tloud\tcard\ta-3\n"
+			  "app\t50\ton\tauto\ta-4\n"
+			  "app\t50\ton\tcard\t\n"
+			  "output\tcard");
+	server = mg_server_create(mg_proto_listen(path));
+	CHECK(mg_server_load(server, state) == 0);
+	CHECK(mg_server_output(server, address) == MG_OUTPUT_CARD);
+	CHECK(mg_server_input(server, address) == MG_INPUT_CARD);
+	/* a file that is something else is not read at all */
+	write_file(state, "output\tauto\n");
+	CHECK(mg_server_load(server, state) == -EINVAL);
+	CHECK(mg_server_output(server, address) == MG_OUTPUT_CARD);
+	mg_server_destroy(server);
+	unlink(state);
+	unlink(path);
+}
+
 int main(void)
 {
 	char dir[] = "/tmp/mg_server_XXXXXX";
@@ -394,7 +504,8 @@ int main(void)
 	mg_server_service(server);
 	mg_server_destroy(server);
 	unlink(path);
+	check_saved(dir);
 	rmdir(dir);
 	return check_finish(
-	    "server: ids, mixing, control, levels, memory and limits");
+	    "server: ids, mixing, control, levels, memory, file and limits");
 }
