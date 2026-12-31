@@ -32,7 +32,7 @@ so use `PREFIX=/usr` or `ALSA_PLUGIN_DIR`. `-Werror` is on by default; pass
 `WERROR=` to build with warnings only (what a package build does).
 `make uninstall` removes the files `make install` put there. Without `DESTDIR`, `make
 install` also creates the user `mixer` (`systemd-sysusers`) and both reload systemd;
-`make uninstall` keeps that user and `/var/lib/mixer`.
+`make uninstall` keeps that user, `/var/lib/mixer` and `/var/lib/mixer-daemon`.
 
 ## The mixer
 
@@ -239,8 +239,9 @@ mixer <--socket--> mixer-daemon (list, volume, mute, outputs, OUT level)
 - The `mixer` plugin connects each stream to the daemon when it is prepared;
   `plug` converts the rate, channels and format to 48 kHz, S16_LE, stereo.
 - The daemon names each application after its process, `mpg123-1`, `mpg123-2` (the
-  smallest free number). Volume, mute and output are kept by name while the daemon
-  runs: a stream coming back with the same name finds its settings again.
+  smallest free number). Volume, mute and output are kept by name: a stream coming
+  back with the same name finds its settings again, even
+  [after a restart](#what-is-kept).
 - The volume is a gain from -50 dB at 1 % to 0 dB at 100 %, silence at 0, with a
   ramp against clicks. The daemon opens the card when something plays and releases
   it two seconds after the last stream: no other program may hold it while playing.
@@ -265,7 +266,7 @@ systemctl enable --now mixer-daemon.socket
 Without systemd: `mixer-daemon [--device PCM] [--bluetooth-device PCM]
 [--bluetooth-address-pcm NAME] [--input-device PCM]
 [--bluetooth-input-address-pcm NAME] [--no-bluetooth] [--socket PATH]
-[--period FRAMES]`.
+[--period FRAMES] [--state FILE]`.
 
 While [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) reports an audio
 device that is ready or playing, the daemon plays the mix on `--bluetooth-device`
@@ -283,8 +284,7 @@ output two seconds after the last stream do not change. The daemon logs `Output:
 each time the PCM it plays on changes.
 
 A controller (the `o` key, `--set-output`) can choose the output. The choice is kept
-by the daemon like the volumes of the applications, until it stops, and starts as
-automatic. The card is played on whatever the devices do. One device is opened as
+by the daemon like the volumes of the applications, and starts as automatic. The card is played on whatever the devices do. One device is opened as
 `NAME:"AA:BB:CC:DD:EE:FF"`, with `NAME` given by `--bluetooth-address-pcm` (default
 `mixer_bluetooth`, which `99-mixer.conf` defines on top of the `bluetooth` plugin of
 bluetooth-gpd); while that device is not ready, or its PCM cannot be opened, the
@@ -311,9 +311,26 @@ stalls interrupts neither the others nor the applications they play.
   default: a device is opened once, and `bluetooth-daemon` takes one stream for each.
 - An application is heard on one output at a time. A Bluetooth device is heard later than
   the card, and two devices are not in step with each other.
-- The choice is kept like the volume, until the daemon stops. The daemon logs
+- The choice is kept like the volume. The daemon logs
   `Output of NAME: PCM` when an application with an output of its own changes of PCM.
   With a daemon of an older version, there is no select box and the command fails.
+
+### What is kept
+
+With `--state FILE`, the daemon writes what the controllers choose and reads it back
+when it starts: its output, its microphone, and the volume, the mute and the output of
+the last 16 applications that were changed. The service keeps them in
+`/var/lib/mixer-daemon/choices`, so they outlive a reboot; without the option they last
+until the daemon stops.
+
+- A change is written within two seconds, and when the daemon stops.
+- A device that is not there yet after a reboot keeps its place: the card plays until it
+  is ready.
+- A file that cannot be written is reported in the log, and the choices last until the
+  daemon stops. A file that cannot be read, or that is not one of the daemon, is reported
+  and left alone.
+- To forget everything, stop `mixer-daemon.socket` and `mixer-daemon.service`, then
+  remove the file.
 
 ### The microphone
 
