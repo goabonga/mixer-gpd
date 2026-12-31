@@ -276,6 +276,12 @@ def drive(term, home):
                 break
         assert b'mixer-gpd' in output and b'Speaker' in output
         assert b'demo hw:chtrt5645' in output
+        # the status bar ends with the version, after the card, and does not carry it on the left
+        version = subprocess.run([MIXER, '--version'], capture_output=True, check=True).stdout.split()[1]
+        plain = re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]|\x1b\(B|\x0f|\xee\x82[\xb0-\xb3]', b'', bytes(output))
+        assert re.search(rb'demo hw:chtrt5645 +[<|]? *' + re.escape(version), plain), 'version after the card'
+        assert b'v' + version not in plain
+        assert re.search(rb'mixer-gpd[ >|]*' + re.escape(version), plain) is None
         # the header carries an icon, not a name
         assert (b'\xef\x80\xa8' if term == 'xterm-256color' else b'[v]') in output
         assert b'MIXER GPD' not in output
