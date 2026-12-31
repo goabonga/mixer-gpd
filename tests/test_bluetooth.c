@@ -432,6 +432,36 @@ static void test_commands(void)
 	fake_stop(&server);
 }
 
+/* The device that got ready last, whatever the order they are listed in. */
+static void test_latest(void)
+{
+	uint64_t now = 1000;
+	mg_bt *bt;
+
+	fake_start(&server);
+	bt = mg_bt_create(server.path);
+	CHECK(mg_bt_latest(bt) == NULL);
+	CHECK(mg_bt_poll(bt, now));
+	CHECK(fake_accept(&server));
+	fake_send(&server, "state\t0\naudio\t" A1 "\tready\t40\tOne\naudio\t" A2
+			   "\tconnecting\t-1\tTwo\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_latest(bt) == mg_bt_find(bt, A1));
+	fake_send(&server, "state\t0\naudio\t" A1 "\tstreaming\t40\tOne\naudio"
+			   "\t" A2 "\tready\t50\tTwo\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_latest(bt) == mg_bt_find(bt, A2));
+	/* it went and came back */
+	fake_send(&server, "state\t0\naudio\t" A2 "\tready\t50\tTwo\nend\n");
+	settle(bt, &now);
+	fake_send(&server, "state\t0\naudio\t" A1 "\tready\t40\tOne\naudio\t" A2
+			   "\tready\t50\tTwo\nend\n");
+	settle(bt, &now);
+	CHECK(mg_bt_latest(bt) == mg_bt_find(bt, A1));
+	mg_bt_destroy(bt);
+	fake_stop(&server);
+}
+
 static void test_reconnect(void)
 {
 	mg_bt *bt = mg_bt_create(server.path);
@@ -497,6 +527,7 @@ int main(void)
 	test_limit();
 	test_truncated();
 	test_commands();
+	test_latest();
 	test_reconnect();
 
 	rmdir(directory);

@@ -51,7 +51,7 @@ static void *serve(void *unused)
 			mg_server_capture_feed(server, mic, PERIOD);
 		}
 		running = mg_server_running(server) > 0;
-		mg_server_mix(server, block, PERIOD);
+		mg_server_mix(server, 0, block, PERIOD);
 		n = atomic_load(&captured_frames);
 		if (running && n + PERIOD <= CAPTURE_FRAMES) {
 			memcpy(captured + 2 * (size_t)n, block, sizeof(block));

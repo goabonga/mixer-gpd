@@ -19,6 +19,7 @@ struct mg_client {
 	char path[256];
 	int fd;
 	time_t failed;
+	bool no_routes; /* the daemon is of an older version */
 };
 
 mg_client *mg_client_create(const char *path)
@@ -69,6 +70,7 @@ static int connected(mg_client *client)
 	}
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 	client->fd = fd;
+	client->no_routes = false;
 	return 0;
 }
 
@@ -87,6 +89,42 @@ static int exchange(mg_client *client, const mg_msg *request, mg_msg *reply)
 	if (rc < 0) {
 		fail(client);
 		return (rc == -EAGAIN || rc == -EWOULDBLOCK) ? -ETIMEDOUT : rc;
+	}
+	return 0;
+}
+
+/* Fills the output of every client of state. */
+static int read_routes(mg_client *client, mg_daemon_state *state)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_OUTPUT};
+	mg_msg reply = {0};
+	int rc;
+
+	state->routes_known = false;
+	if (client->no_routes)
+		return 0;
+	request.u.output.mode = MG_OUTPUT_LIST;
+	rc = exchange(client, &request, &reply);
+	if (rc < 0)
+		return rc;
+	if (reply.type != MG_MSG_ROUTES) {
+		client->no_routes = true;
+		return 0;
+	}
+	state->routes_known = true;
+	for (unsigned int i = 0; i < state->count; i++) {
+		mg_route_info *route = &state->routes[i];
+
+		/* one that came in between has the default */
+		*route = (mg_route_info){.mode = MG_OUTPUT_DEFAULT};
+		for (unsigned int j = 0;
+		     j < reply.u.routes.count && j < MG_PROTO_CLIENTS_MAX; j++)
+			if (!strncmp(reply.u.routes.apps[j].id,
+				     state->clients[i].id, MG_PROTO_ID_MAX))
+				*route = reply.u.routes.apps[j];
+		memcpy(route->id, state->clients[i].id, sizeof(route->id));
+		route->addr[MG_PROTO_ADDR_MAX - 1] = '\0';
+		route->plays_addr[MG_PROTO_ADDR_MAX - 1] = '\0';
 	}
 	return 0;
 }
@@ -123,7 +161,7 @@ int mg_client_state(mg_client *client, mg_daemon_state *state)
 	state->input_addr[MG_PROTO_ADDR_MAX - 1] = '\0';
 	state->rms_db = reply.u.state.rms_db;
 	state->peak_db = reply.u.state.peak_db;
-	return 0;
+	return read_routes(client, state);
 }
 
 int mg_client_set(mg_client *client, const char *id, int percent, int muted)
@@ -143,17 +181,11 @@ int mg_client_set(mg_client *client, const char *id, int percent, int muted)
 	return reply.type == MG_MSG_OK ? 0 : -EPROTO;
 }
 
-int mg_client_set_output(mg_client *client, int mode, const char *address)
+static int choose(mg_client *client, const mg_msg *request)
 {
-	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_OUTPUT};
 	mg_msg reply = {0};
-	int rc;
+	int rc = exchange(client, request, &reply);
 
-	request.u.output.mode = mode;
-	if (address)
-		snprintf(request.u.output.addr, sizeof(request.u.output.addr),
-			 "%s", address);
-	rc = exchange(client, &request, &reply);
 	if (rc < 0)
 		return rc;
 	if (reply.type == MG_MSG_REFUSE)
@@ -161,20 +193,37 @@ int mg_client_set_output(mg_client *client, int mode, const char *address)
 	return reply.type == MG_MSG_OK ? 0 : -EPROTO;
 }
 
+int mg_client_set_output(mg_client *client, int mode, const char *address)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_OUTPUT};
+
+	request.u.output.mode = mode;
+	if (address)
+		snprintf(request.u.output.addr, sizeof(request.u.output.addr),
+			 "%s", address);
+	return choose(client, &request);
+}
+
+int mg_client_set_app_output(mg_client *client, const char *id, int mode,
+			     const char *address)
+{
+	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_OUTPUT};
+
+	request.u.output.mode = MG_OUTPUT_OF_APP | mode;
+	snprintf(request.u.output.id, sizeof(request.u.output.id), "%s", id);
+	if (address)
+		snprintf(request.u.output.addr, sizeof(request.u.output.addr),
+			 "%s", address);
+	return choose(client, &request);
+}
+
 int mg_client_set_input(mg_client *client, int mode, const char *address)
 {
 	mg_msg request = {.version = MG_PROTO_VERSION, .type = MG_MSG_INPUT};
-	mg_msg reply = {0};
-	int rc;
 
 	request.u.input.mode = mode;
 	if (address)
 		snprintf(request.u.input.addr, sizeof(request.u.input.addr),
 			 "%s", address);
-	rc = exchange(client, &request, &reply);
-	if (rc < 0)
-		return rc;
-	if (reply.type == MG_MSG_REFUSE)
-		return -reply.u.refuse.error;
-	return reply.type == MG_MSG_OK ? 0 : -EPROTO;
+	return choose(client, &request);
 }

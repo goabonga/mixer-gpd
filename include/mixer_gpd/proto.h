@@ -9,6 +9,10 @@
  * and gets STATE, or SET and gets OK. OUTPUT chooses where the daemon plays.
  * An application that records sends CAPTURE and gets ACCEPT with a ring of its
  * own, which the daemon fills with the microphone; INPUT chooses which one.
+ *
+ * The programs of an older version stay connected after an upgrade: the size of
+ * a message and what it already means never change. An application has an
+ * output of its own through OUTPUT, with modes that an older daemon refuses.
  */
 
 #ifndef MIXER_GPD_PROTO_H
@@ -25,7 +29,17 @@
 
 /* Where the daemon plays: by itself, on the sound card, or on one Bluetooth
  * audio device. */
-enum { MG_OUTPUT_AUTO, MG_OUTPUT_CARD, MG_OUTPUT_DEVICE };
+enum {
+	MG_OUTPUT_AUTO,
+	MG_OUTPUT_CARD,
+	MG_OUTPUT_DEVICE,
+	MG_OUTPUT_DEFAULT /* of an application only: where the daemon plays */
+};
+
+/* Added to the mode of OUTPUT: it is for the application of u.output.id. */
+#define MG_OUTPUT_OF_APP 0x100
+/* A mode of OUTPUT that changes nothing: the answer is ROUTES. */
+#define MG_OUTPUT_LIST 0x200
 
 /* Which microphone the daemon records: the one of the card, or the one of a
  * Bluetooth audio device. */
@@ -42,7 +56,8 @@ enum {
 	MG_MSG_OK,
 	MG_MSG_OUTPUT,
 	MG_MSG_CAPTURE,
-	MG_MSG_INPUT
+	MG_MSG_INPUT,
+	MG_MSG_ROUTES
 };
 
 typedef struct {
@@ -54,6 +69,17 @@ typedef struct {
 	float rms_db; /* of this player's own audio since the last LIST */
 	float peak_db;
 } mg_client_info;
+
+/* The output of an application. */
+typedef struct {
+	char id[MG_PROTO_ID_MAX];
+	int32_t mode;		      /* chosen: MG_OUTPUT_*, not AUTO */
+	char addr[MG_PROTO_ADDR_MAX]; /* of MG_OUTPUT_DEVICE */
+	/* where it plays: CARD, DEVICE, or AUTO when that is not known yet. The
+	 * card stands in for a device that is not there. */
+	int32_t plays;
+	char plays_addr[MG_PROTO_ADDR_MAX];
+} mg_route_info;
 
 typedef struct {
 	uint32_t version;
@@ -90,13 +116,21 @@ typedef struct {
 			int32_t mode;
 			char
 			    addr[MG_PROTO_ADDR_MAX]; /* MG_OUTPUT_DEVICE only */
+			char id[MG_PROTO_ID_MAX];    /* MG_OUTPUT_OF_APP only */
 		} output;
 		struct {
 			int32_t mode;
 			char addr[MG_PROTO_ADDR_MAX]; /* MG_INPUT_DEVICE only */
 		} input;
+		struct {
+			uint32_t count;
+			mg_route_info apps[MG_PROTO_CLIENTS_MAX];
+		} routes;
 	} u;
 } mg_msg;
+
+_Static_assert(sizeof(mg_msg) == 1540,
+	       "the plugin loaded in a running application would be refused");
 
 /* Socket path: $MIXER_SOCKET, else /run/mixer/daemon.sock, where the daemon
  * runs as a system service. */

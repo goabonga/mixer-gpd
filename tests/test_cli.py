@@ -180,6 +180,23 @@ def test_output_demo():
     assert run('--demo', '--set-output').returncode == 2  # no value
 
 
+def test_app_output_demo():
+    def app(*arguments):
+        return run('--demo', '--app', 'mpg123-1', *arguments)
+
+    assert app('--get-output').stdout == 'Default\n'
+    for value, shown in (('card', 'Card'), ('DEFAULT', 'Default'), ('Demo Speaker', 'Demo Speaker'),
+                         ('Bluetooth Demo Headset', 'Demo Headset'), ('aabbccddeeff01', 'Demo Speaker')):
+        assert app('--set-output', value).stdout == shown + '\n', value
+    for value in ('auto', 'Nope'):  # automatic is a choice of the daemon
+        refused = app('--set-output', value)
+        assert refused.returncode == 1 and refused.stdout == '', value
+        assert 'Cannot choose the output of mpg123-1' in refused.stderr
+    assert run('--demo', '--app', 'nobody-1', '--get-output').returncode == 1
+    assert run('--demo', '--app', 'Speaker', '--get-output').returncode == 1  # not an application
+    assert run('--demo', '--app', 'mpg123-1').returncode == 2  # what about it?
+
+
 def test_input_demo():
     assert run('--demo', '--get-input').stdout == 'Card\n'
     assert run('--demo', '--set-input', 'Demo Headset').stdout == 'Demo Headset\n'

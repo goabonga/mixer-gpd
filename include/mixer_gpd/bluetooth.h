@@ -35,6 +35,9 @@ typedef struct {
 	char name[MG_BT_NAME_MAX];
 	mg_bt_state state;
 	int volume; /* 0 to 100, or -1 when the daemon does not know it */
+	/* 0 while connecting, then a number that grows with each device that
+	 * gets ready; the ones of the first snapshot share theirs */
+	unsigned int arrival;
 } mg_bt_device;
 
 typedef struct mg_bt mg_bt;
@@ -71,6 +74,10 @@ int mg_bt_descriptor(const mg_bt *bt);
 size_t mg_bt_count(const mg_bt *bt);
 const mg_bt_device *mg_bt_device_at(const mg_bt *bt, size_t index);
 const mg_bt_device *mg_bt_find(const mg_bt *bt, const char *addr);
+
+/* The device that got ready last (the first one listed when several did at
+ * once), or NULL when none is ready. */
+const mg_bt_device *mg_bt_latest(const mg_bt *bt);
 
 /*
  * The address of the 14 digits the daemon writes as people write it, the most

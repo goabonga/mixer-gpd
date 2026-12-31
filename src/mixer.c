@@ -19,6 +19,7 @@
 #define INPUT_FIRST 4 /* names[4..] are capture controls */
 #define BT_FIRST_SNAPSHOT_MS 300
 #define BT_SAVED 8
+#define BT_KNOWN 8
 #define BT_DEFAULT_VOLUME 50 /* when unmuting a device that was never heard */
 
 struct mg_mixer {
@@ -41,6 +42,12 @@ struct mg_mixer {
 		int volume;
 	} saved[BT_SAVED];
 	size_t saved_next;
+	/* the names of the devices seen, to name one that left */
+	struct {
+		char addr[MG_BT_ADDR_LENGTH + 1];
+		char name[MG_BT_NAME_MAX];
+	} known[BT_KNOWN];
+	size_t known_next;
 	/* controls of the card, then one per Bluetooth device, then one control
 	 * per player of the daemon */
 	size_t fixed;
@@ -90,8 +97,8 @@ static const struct {
 
 /* Bluetooth devices of the demo, when no daemon is given to talk to. */
 static const mg_bt_device demo_devices[] = {
-    {"01020304050601", "Demo Headset", MG_BT_STREAMING, 40},
-    {"aabbccddeeff01", "Demo Speaker", MG_BT_READY, 70},
+    {"01020304050601", "Demo Headset", MG_BT_STREAMING, 40, 1},
+    {"aabbccddeeff01", "Demo Speaker", MG_BT_READY, 70, 1},
 };
 
 /* Index of the first player: the Bluetooth devices come before them. */
@@ -125,6 +132,22 @@ static void name_devices(mg_mixer *m)
 	}
 }
 
+static void remember_names(mg_mixer *m)
+{
+	for (size_t i = 0; i < m->device_count; i++) {
+		const mg_bt_device *d = &m->devices[i];
+		size_t slot = m->known_next;
+
+		for (size_t j = 0; j < BT_KNOWN; j++)
+			if (!strcasecmp(m->known[j].addr, d->addr))
+				slot = j;
+		if (slot == m->known_next)
+			m->known_next = (m->known_next + 1) % BT_KNOWN;
+		memcpy(m->known[slot].addr, d->addr, sizeof(d->addr));
+		memcpy(m->known[slot].name, d->name, sizeof(d->name));
+	}
+}
+
 static void refresh_bluetooth(mg_mixer *m)
 {
 	if (!m->bt)
@@ -134,6 +157,7 @@ static void refresh_bluetooth(mg_mixer *m)
 	for (size_t i = 0; i < m->device_count; i++)
 		m->devices[i] = *mg_bt_device_at(m->bt, i);
 	name_devices(m);
+	remember_names(m);
 	recount(m);
 }
 
@@ -197,7 +221,9 @@ static void open_demo(mg_mixer *m)
 		p->muted = demo_players[i].muted;
 		p->rms_db = -60;
 		p->peak_db = -60;
+		m->daemon.routes[i].mode = MG_OUTPUT_DEFAULT;
 	}
+	m->daemon.routes_known = true;
 	m->daemon.rms_db = -60;
 	m->daemon.peak_db = -60;
 	m->count = m->fixed + m->daemon.count;
@@ -373,14 +399,9 @@ int mg_output_next(mg_mixer *m)
 	return set_output(m, MG_OUTPUT_DEVICE, m->devices[next - 2].addr);
 }
 
-int mg_output_set(mg_mixer *m, const char *what)
+/* The address of a device, by its name or its address; NULL for none. */
+static const char *address_of(const mg_mixer *m, const char *what)
 {
-	if (!m->daemon_up)
-		return -ENOTCONN;
-	if (!strcasecmp(what, "auto"))
-		return set_output(m, MG_OUTPUT_AUTO, NULL);
-	if (!strcasecmp(what, "card"))
-		return set_output(m, MG_OUTPUT_CARD, NULL);
 	for (size_t i = 0; i < m->device_count; i++) {
 		const char *full = m->device_names[i];
 
@@ -388,10 +409,138 @@ int mg_output_set(mg_mixer *m, const char *what)
 		    !strcasecmp(what, m->devices[i].name) ||
 		    !strcasecmp(what, full) ||
 		    !strcasecmp(what, full + strlen("Bluetooth ")))
-			return set_output(m, MG_OUTPUT_DEVICE,
-					  m->devices[i].addr);
+			return m->devices[i].addr;
 	}
-	return -ENOENT;
+	return NULL;
+}
+
+int mg_output_set(mg_mixer *m, const char *what)
+{
+	const char *address;
+
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (!strcasecmp(what, "auto"))
+		return set_output(m, MG_OUTPUT_AUTO, NULL);
+	if (!strcasecmp(what, "card"))
+		return set_output(m, MG_OUTPUT_CARD, NULL);
+	address = address_of(m, what);
+	return address ? set_output(m, MG_OUTPUT_DEVICE, address) : -ENOENT;
+}
+
+/* The output of the application at index, or NULL. */
+static const mg_route_info *app_route(const mg_mixer *m, size_t index)
+{
+	if (index < first_player(m) || index >= m->count ||
+	    !m->daemon.routes_known)
+		return NULL;
+	return &m->daemon.routes[index - first_player(m)];
+}
+
+/* The name of a device, even when it is gone, or its address. */
+static const char *device_label(const mg_mixer *m, const char *address)
+{
+	for (size_t i = 0; i < m->device_count; i++)
+		if (!strcasecmp(m->devices[i].addr, address))
+			return m->device_names[i] + strlen("Bluetooth ");
+	for (size_t i = 0; i < BT_KNOWN; i++)
+		if (!strcasecmp(m->known[i].addr, address) &&
+		    m->known[i].name[0])
+			return m->known[i].name;
+	return address;
+}
+
+/* Whether the card plays an application sent to a device. */
+static bool on_card(const mg_mixer *m, const mg_route_info *route)
+{
+	if (route->mode != MG_OUTPUT_DEVICE)
+		return false;
+	if (!m->demo)
+		return route->plays == MG_OUTPUT_CARD;
+	for (size_t i = 0; i < m->device_count; i++)
+		if (!strcasecmp(m->devices[i].addr, route->addr))
+			return m->devices[i].state == MG_BT_CONNECTING;
+	return true;
+}
+
+int mg_app_output_label(const mg_mixer *m, size_t index, char *buffer,
+			size_t size)
+{
+	const mg_route_info *route = app_route(m, index);
+
+	if (!route)
+		return -ENOTSUP;
+	if (route->mode == MG_OUTPUT_DEVICE)
+		snprintf(buffer, size, "%s%s", device_label(m, route->addr),
+			 on_card(m, route) ? " (on Card)" : "");
+	else
+		snprintf(buffer, size, "%s",
+			 route->mode == MG_OUTPUT_CARD ? "Card" : "Default");
+	return 0;
+}
+
+int mg_app_output_set(mg_mixer *m, size_t index, const char *what)
+{
+	const mg_route_info *known = app_route(m, index);
+	mg_route_info route = {.mode = MG_OUTPUT_DEVICE};
+	const char *address = NULL;
+	int rc;
+
+	if (!known)
+		return -ENOTSUP;
+	if (known->mode == MG_OUTPUT_DEVICE && !strcasecmp(what, known->addr))
+		return 0; /* its own, maybe gone */
+	if (!strcasecmp(what, "default")) {
+		route.mode = MG_OUTPUT_DEFAULT;
+	} else if (!strcasecmp(what, "card")) {
+		route.mode = MG_OUTPUT_CARD;
+	} else {
+		address = address_of(m, what);
+		if (!address)
+			return -ENOENT;
+		snprintf(route.addr, sizeof(route.addr), "%s", address);
+	}
+	index -= first_player(m);
+	if (!m->demo) {
+		rc = mg_client_set_app_output(m->client,
+					      m->daemon.clients[index].id,
+					      route.mode, address);
+		if (rc < 0)
+			return rc;
+	}
+	m->daemon.routes[index] = route;
+	return 0;
+}
+
+size_t mg_app_outputs(const mg_mixer *m, size_t index,
+		      mg_app_output outputs[MG_APP_OUTPUTS_MAX], size_t *chosen)
+{
+	const mg_route_info *route = app_route(m, index);
+	size_t n = 0;
+
+	if (!route)
+		return 0;
+	outputs[n++] = (mg_app_output){"Default", "default"};
+	outputs[n++] = (mg_app_output){"Card", "card"};
+	*chosen = route->mode == MG_OUTPUT_CARD ? 1 : 0;
+	for (size_t i = 0; i < m->device_count; i++, n++) {
+		if (route->mode == MG_OUTPUT_DEVICE &&
+		    !strcasecmp(m->devices[i].addr, route->addr))
+			*chosen = n;
+		snprintf(outputs[n].label, sizeof(outputs[n].label), "%s",
+			 device_label(m, m->devices[i].addr));
+		snprintf(outputs[n].what, sizeof(outputs[n].what), "%s",
+			 m->devices[i].addr);
+	}
+	if (route->mode == MG_OUTPUT_DEVICE && !*chosen) {
+		*chosen = n;
+		snprintf(outputs[n].label, sizeof(outputs[n].label),
+			 "%s (absent)", device_label(m, route->addr));
+		snprintf(outputs[n].what, sizeof(outputs[n].what), "%s",
+			 route->addr);
+		n++;
+	}
+	return n;
 }
 
 /* Index of the Bluetooth device whose microphone was chosen, or -1. */
@@ -453,21 +602,14 @@ int mg_input_next(mg_mixer *m)
 
 int mg_input_set(mg_mixer *m, const char *what)
 {
+	const char *address;
+
 	if (!m->daemon_up)
 		return -ENOTCONN;
 	if (!strcasecmp(what, "card"))
 		return set_input(m, MG_INPUT_CARD, NULL);
-	for (size_t i = 0; i < m->device_count; i++) {
-		const char *full = m->device_names[i];
-
-		if (!strcasecmp(what, m->devices[i].addr) ||
-		    !strcasecmp(what, m->devices[i].name) ||
-		    !strcasecmp(what, full) ||
-		    !strcasecmp(what, full + strlen("Bluetooth ")))
-			return set_input(m, MG_INPUT_DEVICE,
-					 m->devices[i].addr);
-	}
-	return -ENOENT;
+	address = address_of(m, what);
+	return address ? set_input(m, MG_INPUT_DEVICE, address) : -ENOENT;
 }
 
 bool mg_output_level(const mg_mixer *m, double *rms_db, double *peak_db,

@@ -1,0 +1,3 @@
+# libasound is not built with ThreadSanitizer: how it hands its buffer over to
+# the thread of the plugin is not seen.
+race:libasound.so

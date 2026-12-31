@@ -30,6 +30,7 @@ struct mg_bt {
 	size_t pending_count;
 	mg_bt_device devices[MG_BT_DEVICES_MAX]; /* last complete snapshot */
 	size_t count;
+	unsigned int arrivals;
 	bool synced; /* a complete snapshot arrived on this connection */
 };
 
@@ -127,6 +128,16 @@ const mg_bt_device *mg_bt_find(const mg_bt *bt, const char *addr)
 	return NULL;
 }
 
+const mg_bt_device *mg_bt_latest(const mg_bt *bt)
+{
+	const mg_bt_device *latest = NULL;
+
+	for (size_t i = 0; i < bt->count; i++)
+		if (bt->devices[i].arrival > (latest ? latest->arrival : 0))
+			latest = &bt->devices[i];
+	return latest;
+}
+
 bool mg_bt_address_text(const char *addr, char *out, size_t size)
 {
 	if (size < MG_BT_ADDR_TEXT || !valid_address(addr))
@@ -182,7 +193,7 @@ static bool parse_volume(const char *text, int *volume)
 
 static void add_audio(mg_bt *bt, char *fields[])
 {
-	mg_bt_device device;
+	mg_bt_device device = {0};
 
 	if (bt->pending_count >= MG_BT_DEVICES_MAX ||
 	    !valid_address(fields[1]) ||
@@ -192,6 +203,23 @@ static void add_audio(mg_bt *bt, char *fields[])
 	memcpy(device.addr, fields[1], MG_BT_ADDR_LENGTH + 1);
 	snprintf(device.name, sizeof(device.name), "%s", fields[4]);
 	bt->pending[bt->pending_count++] = device;
+}
+
+/* Numbers the devices of a complete snapshot, from what they were before. */
+static void number_arrivals(mg_bt *bt)
+{
+	bt->arrivals++;
+	for (size_t i = 0; i < bt->pending_count; i++) {
+		mg_bt_device *device = &bt->pending[i];
+		const mg_bt_device *before = mg_bt_find(bt, device->addr);
+
+		if (device->state == MG_BT_CONNECTING)
+			device->arrival = 0;
+		else if (before && before->arrival)
+			device->arrival = before->arrival;
+		else
+			device->arrival = bt->arrivals;
+	}
 }
 
 static void handle_line(mg_bt *bt, char *line)
@@ -204,6 +232,7 @@ static void handle_line(mg_bt *bt, char *line)
 	} else if (!strcmp(fields[0], "audio") && n == FIELDS_MAX) {
 		add_audio(bt, fields);
 	} else if (!strcmp(fields[0], "end") && n == 1) {
+		number_arrivals(bt);
 		memcpy(bt->devices, bt->pending,
 		       bt->pending_count * sizeof(*bt->devices));
 		bt->count = bt->pending_count;

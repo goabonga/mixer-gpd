@@ -28,6 +28,10 @@ typedef struct {
 	char input_addr[MG_PROTO_ADDR_MAX]; /* the device of MG_INPUT_DEVICE */
 	double rms_db; /* the mix since the previous call */
 	double peak_db;
+	/* The output of each of the clients, in the same order. Not known with
+	 * a daemon of an older version. */
+	bool routes_known;
+	mg_route_info routes[MG_PROTO_CLIENTS_MAX];
 } mg_daemon_state;
 
 /* path NULL is the default socket. Does not connect. */
@@ -49,6 +53,14 @@ int mg_client_set(mg_client *client, const char *id, int percent, int muted);
  * otherwise). 0, -EINVAL when the daemon refuses it, or the errors above.
  */
 int mg_client_set_output(mg_client *client, int mode, const char *address);
+
+/*
+ * The output of one player: MG_OUTPUT_DEFAULT (where the daemon plays), CARD or
+ * DEVICE and its address. 0, -ENOENT when the player is gone, or the errors
+ * above.
+ */
+int mg_client_set_app_output(mg_client *client, const char *id, int mode,
+			     const char *address);
 
 /* The same for the microphone: an MG_INPUT_* mode and a device address. */
 int mg_client_set_input(mg_client *client, int mode, const char *address);

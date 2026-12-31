@@ -5,6 +5,7 @@
 #include "mixer_gpd/mixer.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <string.h>
 
 static void test_outputs_and_inputs(mg_mixer *m)
@@ -224,6 +225,44 @@ static void test_output_choice(mg_mixer *m)
 	      strcmp(label, "Auto") == 0);
 }
 
+/* The label of the output of the control at index is text. */
+static bool app_plays_on(const mg_mixer *m, size_t index, const char *text)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+
+	return mg_app_output_label(m, index, label, sizeof(label)) == 0 &&
+	       strcmp(label, text) == 0;
+}
+
+static void test_app_output(mg_mixer *m)
+{
+	enum { APP = 10 }; /* after the controls of the card and two devices */
+	mg_app_output outputs[MG_APP_OUTPUTS_MAX];
+	char label[MG_OUTPUT_LABEL_MAX];
+	size_t chosen = 9;
+
+	CHECK(mg_app_outputs(m, APP, outputs, &chosen) == 4 && chosen == 0);
+	CHECK(strcmp(outputs[0].label, "Default") == 0 &&
+	      strcmp(outputs[1].label, "Card") == 0 &&
+	      strcmp(outputs[2].label, "Demo Headset") == 0 &&
+	      strcmp(outputs[3].label, "Demo Speaker") == 0);
+	/* each of them can be chosen, for that application only */
+	for (size_t i = 4; i-- > 0;) {
+		CHECK(mg_app_output_set(m, APP, outputs[i].what) == 0);
+		CHECK(app_plays_on(m, APP, outputs[i].label));
+		CHECK(mg_app_outputs(m, APP, outputs, &chosen) == 4 &&
+		      chosen == i);
+		CHECK(app_plays_on(m, APP + 1, "Default"));
+	}
+	CHECK(mg_output_label(m, label, sizeof(label)) == 0 &&
+	      strcmp(label, "Auto") == 0);
+	CHECK(mg_app_output_set(m, APP, "auto") == -ENOENT);
+	/* the controls of the card and the devices have none */
+	CHECK(mg_app_output_set(m, 0, "card") == -ENOTSUP);
+	CHECK(mg_app_outputs(m, APP - 1, outputs, &chosen) == 0);
+	CHECK(mg_app_outputs(m, mg_count(m), outputs, &chosen) == 0);
+}
+
 int main(void)
 {
 	mg_mixer *m = NULL;
@@ -235,6 +274,7 @@ int main(void)
 		test_output_choice(m);
 		test_input_choice(m);
 		test_players(m);
+		test_app_output(m);
 		CHECK(mg_refresh(m) == 0);
 	}
 	mg_close(m);

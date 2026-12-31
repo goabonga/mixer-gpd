@@ -7,7 +7,9 @@ After=mixer-daemon.socket
 User=mixer
 # bluetooth: the sockets of bluetooth-daemon, to play on its audio devices
 SupplementaryGroups=audio bluetooth
-ExecStart=/usr/bin/mixer-daemon
+# its own directory: the one of mixer-state.service belongs to root
+StateDirectory=mixer-daemon
+ExecStart=/usr/bin/mixer-daemon --state /var/lib/mixer-daemon/choices
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
