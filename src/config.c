@@ -22,12 +22,124 @@
 #define CONFIG_MAX 65536
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
+typedef struct {
+	const char *name;
+	const char *defaults[MG_BINDING_KEYS];
+} action_spec;
+
+static const action_spec actions[MG_ACT_COUNT] = {
+    [MG_ACT_QUIT] = {"quit", {"q"}},
+    [MG_ACT_OUTPUT_PAGE] = {"output_page", {"1"}},
+    [MG_ACT_INPUT_PAGE] = {"input_page", {"2"}},
+    [MG_ACT_SWITCH_PAGE] = {"switch_page", {"Tab"}},
+    [MG_ACT_UP] = {"up", {"Up"}},
+    [MG_ACT_DOWN] = {"down", {"Down"}},
+    [MG_ACT_VOLUME_UP] = {"volume_up", {"+", "Right"}},
+    [MG_ACT_VOLUME_DOWN] = {"volume_down", {"-", "Left"}},
+    [MG_ACT_MUTE] = {"mute", {"m"}},
+    [MG_ACT_DEVICE] = {"device", {"o"}},
+    [MG_ACT_CHECKBOX] = {"checkbox", {"Space"}},
+    [MG_ACT_REDRAW] = {"redraw", {"Ctrl+L"}},
+};
+
+/* The code curses gives for the keys that have several. */
+static int normalize(int key)
+{
+	if (key == 127)
+		return KEY_BACKSPACE;
+	if (key == KEY_ENTER || key == '\r')
+		return '\n';
+	return key;
+}
+
+int mg_config_key(const char *name)
+{
+	static const struct {
+		const char *name;
+		int code;
+	} special[] = {
+	    {"Backspace", KEY_BACKSPACE},
+	    {"Delete", KEY_DC},
+	    {"Enter", '\n'},
+	    {"Tab", '\t'},
+	    {"Space", ' '},
+	    {"Left", KEY_LEFT},
+	    {"Right", KEY_RIGHT},
+	    {"Up", KEY_UP},
+	    {"Down", KEY_DOWN},
+	    {"Home", KEY_HOME},
+	    {"End", KEY_END},
+	    {"PageUp", KEY_PPAGE},
+	    {"PageDown", KEY_NPAGE},
+	};
+	size_t n = strlen(name);
+
+	if (n == 6 && !strncasecmp(name, "Ctrl+", 5)) {
+		unsigned char c = (unsigned char)name[5];
+
+		if (c >= 'a' && c <= 'z')
+			c = (unsigned char)(c - 'a' + 'A');
+		if (c >= 'A' && c <= 'Z')
+			return c - 'A' + 1;
+	}
+	if ((name[0] == 'F' || name[0] == 'f') && n >= 2) {
+		char *end;
+		long f = strtol(name + 1, &end, 10);
+
+		if (!*end && f >= 1 && f <= 24)
+			return KEY_F((int)f);
+	}
+	for (size_t i = 0; i < COUNT(special); i++)
+		if (!strcasecmp(name, special[i].name))
+			return special[i].code;
+	if (n == 1 && name[0] > 32 && name[0] <= 126)
+		return (unsigned char)name[0];
+	return -1;
+}
+
+/* Adds the key called name to a binding and to its label. */
+static bool add_key(mg_binding *b, const char *name)
+{
+	int key = mg_config_key(name);
+	size_t n = strlen(name);
+	size_t used = strlen(b->label);
+
+	if (key < 0 || b->count == MG_BINDING_KEYS ||
+	    used + n + 4 >= sizeof(b->label))
+		return false;
+	key = normalize(key);
+	for (size_t i = 0; i < b->count; i++)
+		if (b->keys[i] == key)
+			return false;
+	if (used) {
+		memcpy(b->label + used, " / ", 3);
+		used += 3;
+	}
+	memcpy(b->label + used, name, n + 1);
+	b->keys[b->count++] = key;
+	return true;
+}
+
 void mg_config_default(mg_config *c)
 {
 	memset(c, 0, sizeof(*c));
 	c->palette = ctui_palette_default();
 	c->foreground = -1;
 	c->background = -1;
+	for (size_t i = 0; i < MG_ACT_COUNT; i++)
+		for (size_t j = 0;
+		     j < MG_BINDING_KEYS && actions[i].defaults[j]; j++)
+			add_key(&c->bindings[i], actions[i].defaults[j]);
+}
+
+mg_action mg_config_action(const mg_config *c, int key)
+{
+	key = normalize(key);
+	for (size_t a = 0; a < MG_ACT_COUNT; a++)
+		for (size_t i = 0; i < c->bindings[a].count; i++)
+			if (c->bindings[a].keys[i] == key)
+				return (mg_action)a;
+	return MG_ACT_COUNT;
 }
 
 static bool failure(char *error, size_t cap, const char *key,
@@ -52,6 +164,84 @@ static bool valid_string(struct json_object *value)
 	return value && json_object_is_type(value, json_type_string) &&
 	       strlen(json_object_get_string(value)) ==
 		   (size_t)json_object_get_string_len(value);
+}
+
+/* The keys of one action: a shortcut, or a list of them. */
+static bool binding(mg_binding *b, const char *key, struct json_object *value,
+		    char *error, size_t cap)
+{
+	memset(b, 0, sizeof(*b));
+	if (valid_string(value)) {
+		if (!add_key(b, json_object_get_string(value)))
+			return failure(error, cap, key, "invalid shortcut");
+	} else if (value && json_object_is_type(value, json_type_array)) {
+		for (size_t j = 0; j < json_object_array_length(value); j++) {
+			struct json_object *entry =
+			    json_object_array_get_idx(value, j);
+
+			if (!valid_string(entry) ||
+			    !add_key(b, json_object_get_string(entry)))
+				return failure(error, cap, key,
+					       "expected up to four distinct "
+					       "shortcut strings");
+		}
+	} else {
+		return failure(error, cap, key,
+			       "expected a shortcut string or array");
+	}
+	if (!b->count)
+		snprintf(b->label, sizeof(b->label), "Disabled");
+	return true;
+}
+
+static bool bindings(mg_config *c, struct json_object *table, char *error,
+		     size_t cap)
+{
+	if (!table)
+		return true;
+	if (!json_object_is_type(table, json_type_object))
+		return failure(error, cap, "keybindings", "expected a table");
+	json_object_object_foreach(table, key, value)
+	{
+		int action = -1;
+
+		for (int j = 0; j < MG_ACT_COUNT; j++)
+			if (!strcmp(key, actions[j].name)) {
+				action = j;
+				break;
+			}
+		if (action < 0)
+			return failure(error, cap, key, "unknown action");
+		if (!binding(&c->bindings[action], key, value, error, cap))
+			return false;
+	}
+	return true;
+}
+
+/* The first key two actions share, if any. */
+static bool shared_key(const mg_binding *a, const mg_binding *b)
+{
+	for (size_t i = 0; i < a->count; i++)
+		for (size_t j = 0; j < b->count; j++)
+			if (a->keys[i] == b->keys[j])
+				return true;
+	return false;
+}
+
+static bool validate_bindings(const mg_config *c, char *error, size_t cap)
+{
+	if (!c->bindings[MG_ACT_QUIT].count)
+		return failure(error, cap, "quit", "must have a shortcut");
+	for (int a = 0; a < MG_ACT_COUNT; a++)
+		for (int b = a + 1; b < MG_ACT_COUNT; b++)
+			if (shared_key(&c->bindings[a], &c->bindings[b])) {
+				snprintf(error, cap,
+					 "keybindings: conflict between %s "
+					 "and %s",
+					 actions[a].name, actions[b].name);
+				return false;
+			}
+	return true;
 }
 
 typedef struct {
@@ -251,11 +441,14 @@ static bool read_tables(mg_config *c, struct json_object *root, char *error,
 	json_object_object_foreach(root, key, value)
 	{
 		(void)value;
-		if (strcmp(key, "theme") != 0)
+		if (strcmp(key, "keybindings") != 0 &&
+		    strcmp(key, "theme") != 0)
 			return failure(error, cap, key,
 				       "unknown configuration table");
 	}
-	return theme(c, field(root, "theme"), error, cap);
+	return bindings(c, field(root, "keybindings"), error, cap) &&
+	       theme(c, field(root, "theme"), error, cap) &&
+	       validate_bindings(c, error, cap);
 }
 
 bool mg_config_load(mg_config *c, char *error, size_t cap)
@@ -331,8 +524,16 @@ void mg_config_dump(FILE *out)
 
 	mg_config_default(&c);
 	fputs("# mixer-gpd configuration; unspecified values retain their "
-	      "defaults.\n",
+	      "defaults.\n[keybindings]\n",
 	      out);
+	for (size_t i = 0; i < MG_ACT_COUNT; i++) {
+		fprintf(out, "%s = [", actions[i].name);
+		for (size_t j = 0;
+		     j < MG_BINDING_KEYS && actions[i].defaults[j]; j++)
+			fprintf(out, "%s\"%s\"", j ? ", " : "",
+				actions[i].defaults[j]);
+		fputs("]\n", out);
+	}
 	fputs("\n# xterm-256 indexes (-1 = terminal default), names or #RRGGBB "
 	      "strings\n[theme]\n",
 	      out);

@@ -43,7 +43,8 @@ static void usage(FILE *f)
 	      "card|DEVICE chooses it.\n"
 	      "--dump-config prints the default configuration file of the "
 	      "interface; --check-config validates the one in place.\n"
-	      "1 output; 2 input; Tab switches; up/down select; +/- volume; "
+	      "Default keys: 1 output; 2 input; Tab switches; up/down select; "
+	      "+/- volume; "
 	      "m mute; o output or input; q quit.\n",
 	      f);
 }
@@ -414,7 +415,7 @@ static int run_check_config(void)
 	return 0;
 }
 
-/* The interface, with the colours of the configuration file. */
+/* The interface, with the keys and the colours of the configuration file. */
 static int run_interface(mg_mixer *m, const options *o)
 {
 	static mg_config config;
