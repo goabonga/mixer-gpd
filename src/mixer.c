@@ -90,8 +90,8 @@ static const struct {
 
 /* Bluetooth devices of the demo, when no daemon is given to talk to. */
 static const mg_bt_device demo_devices[] = {
-    {"01020304050601", "Demo Headset", MG_BT_STREAMING, 40},
-    {"aabbccddeeff01", "Demo Speaker", MG_BT_READY, 70},
+    {"01020304050601", "Demo Headset", MG_BT_STREAMING, 40, 1},
+    {"aabbccddeeff01", "Demo Speaker", MG_BT_READY, 70, 1},
 };
 
 /* Index of the first player: the Bluetooth devices come before them. */
