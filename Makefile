@@ -24,6 +24,7 @@ SOURCES := $(wildcard src/*.c src/*.cpp include/mixer_gpd/*.h tests/*.c)
 HEADERS := $(wildcard include/mixer_gpd/*.h)
 BUILD   := build
 PLUGIN  := libasound_module_pcm_mixer.so
+STUB    := libasound_module_pcm_stub.so
 
 .PHONY: all help test format format-check lint clean install uninstall
 
@@ -93,13 +94,14 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth $(BUILD)/test_config $(BUILD)/test_help ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test-mixer-daemon $(BUILD)/$(STUB) $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth $(BUILD)/test_config $(BUILD)/test_help ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
 	$(BUILD)/test_server
-	MIXER_DAEMON_BIN=$(BUILD)/mixer-daemon $(BUILD)/test_daemon
-	$(BUILD)/test_plugin $(abspath $(BUILD)/$(PLUGIN))
+	MIXER_DAEMON_BIN=$(BUILD)/test-mixer-daemon $(BUILD)/test_daemon
+	MIXER_DAEMON_BIN=$(BUILD)/test-mixer-daemon STUB_PCM=$(BUILD)/$(STUB) $(PYTHON) -I tests/test_streams.py
+	TSAN_OPTIONS=suppressions=tests/tsan.supp $(BUILD)/test_plugin $(abspath $(BUILD)/$(PLUGIN))
 	$(BUILD)/test_client
 	$(BUILD)/test_route_switch
 	$(BUILD)/test_mixer
@@ -135,6 +137,17 @@ $(BUILD)/test_server: tests/test_server.c $(SERVER_SOURCES) include/mixer_gpd/se
 $(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_daemon.c src/proto.c src/ring.c
+
+# The daemon the tests drive, with the sanitizers too: SANITIZE=thread checks
+# its threads against each other.
+$(BUILD)/test-mixer-daemon: $(DAEMON_SOURCES) $(HEADERS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ $(DAEMON_SOURCES) $(ALSA_LIBS) -lm -pthread
+
+# A PCM that is slow, stuck or refused when a test tells it to.
+$(BUILD)/$(STUB): tests/stub_pcm.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -fPIC -DPIC -shared \
+		-o $@ tests/stub_pcm.c $(ALSA_LIBS)
 
 $(BUILD)/test_plugin: tests/test_plugin.c $(SERVER_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \

@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Chris <goabonga@pm.me>
+"""What the daemon plays and records, sample by sample, on PCMs that can be slow, stuck or refused (tests/stub_pcm.c)."""
+import array
+import contextlib
+import ctypes
+import mmap
+import os
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+
+DAEMON = os.environ.get('MIXER_DAEMON_BIN', './build/mixer-daemon')
+STUB = os.path.abspath(os.environ.get('STUB_PCM', './build/libasound_module_pcm_stub.so'))
+HEADSET = '01020304050601'
+HEADSET_TEXT = '06:05:04:03:02:01'
+RING = 9600  # frames: 200 ms, what applications ask for
+PLAY, ACCEPT, REFUSE, TICK, LIST, STATE, SET, OK, OUTPUT, CAPTURE, INPUT = range(1, 12)
+CARD_MIC, HEADSET_MIC = 1000, 2000
+
+
+class ClientInfo(ctypes.Structure):
+    _fields_ = [('id', ctypes.c_char * 40), ('name', ctypes.c_char * 32), ('pid', ctypes.c_int32),
+                ('percent', ctypes.c_int32), ('muted', ctypes.c_int32), ('rms_db', ctypes.c_float),
+                ('peak_db', ctypes.c_float)]
+
+
+class Accept(ctypes.Structure):
+    _fields_ = [('frames', ctypes.c_uint32), ('id', ctypes.c_char * 40)]
+
+
+class State(ctypes.Structure):
+    _fields_ = [('count', ctypes.c_uint32), ('clipped', ctypes.c_uint32), ('output_open', ctypes.c_int32),
+                ('rms_db', ctypes.c_float), ('peak_db', ctypes.c_float), ('output_mode', ctypes.c_int32),
+                ('output_addr', ctypes.c_char * 15), ('input_mode', ctypes.c_int32),
+                ('input_addr', ctypes.c_char * 15), ('clients', ClientInfo * 16)]
+
+
+class Set(ctypes.Structure):
+    _fields_ = [('id', ctypes.c_char * 40), ('percent', ctypes.c_int32), ('muted', ctypes.c_int32)]
+
+
+class Choice(ctypes.Structure):
+    _fields_ = [('mode', ctypes.c_int32), ('addr', ctypes.c_char * 15)]
+
+
+class Payload(ctypes.Union):
+    _fields_ = [('frames', ctypes.c_uint32), ('accept', Accept), ('error', ctypes.c_int32), ('state', State),
+                ('set', Set), ('choice', Choice)]
+
+
+class Message(ctypes.Structure):
+    """mg_msg, as the programs already installed know it: its size is part of the protocol."""
+    _fields_ = [('version', ctypes.c_uint32), ('type', ctypes.c_uint32), ('u', Payload)]
+
+
+def wait_until(condition, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(.01)
+    return bool(condition())
+
+
+class Connection:
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.socket.settimeout(5)
+        self.socket.connect(path)
+
+    def ask(self, kind, **payload):
+        message = Message(version=1, type=kind)
+        for name, value in payload.items():
+            setattr(message.u, name, value)
+        self.socket.send(bytes(message))
+        while True:
+            data, descriptors, _, _ = socket.recv_fds(self.socket, ctypes.sizeof(Message), 1)
+            reply = Message.from_buffer_copy(data)
+            if reply.type != TICK:
+                return reply, descriptors
+
+    def close(self):
+        self.socket.close()
+
+
+class Stream(Connection):
+    """An application that plays or records, as the ALSA plugin does: a ring in shared memory."""
+
+    def __init__(self, path, kind):
+        super().__init__(path)
+        reply, descriptors = self.ask(kind, frames=RING)
+        assert reply.type == ACCEPT, reply.type
+        self.id = reply.u.accept.id.decode()
+        self.memory = mmap.mmap(descriptors[0], 32 + 4 * RING)
+        os.close(descriptors[0])
+        self.stopping = threading.Event()
+        self.thread = None
+
+    def run(self, on=True):
+        struct.pack_into('=I', self.memory, 8, int(on))
+
+    @property
+    def written(self):
+        return struct.unpack_from('=Q', self.memory, 16)[0]
+
+    @property
+    def consumed(self):
+        return struct.unpack_from('=Q', self.memory, 24)[0]
+
+    def feed(self, frames):
+        """Keeps the ring full with frames (bytes), over and over, until stopped."""
+        def loop():
+            position = 0
+            while not self.stopping.is_set():
+                room = RING - (self.written - self.consumed)
+                start = self.written % RING
+                count = min(room, RING - start, len(frames) // 4 - position)
+                if count:
+                    self.memory[32 + 4 * start:32 + 4 * (start + count)] = frames[4 * position:4 * (position + count)]
+                    position = (position + count) % (len(frames) // 4)
+                    struct.pack_into('=Q', self.memory, 16, self.written + count)
+                else:
+                    time.sleep(.005)
+        self.thread = threading.Thread(target=loop, daemon=True)
+        self.thread.start()
+        wait_until(lambda: self.written >= RING)
+        self.run()
+        return self
+
+    def advances(self, seconds=.4):
+        """Whether the audio is taken at about the real rate."""
+        before = self.consumed
+        time.sleep(seconds)
+        return self.consumed - before > 48000 * seconds * .6
+
+    def heard(self):
+        """The last frame recorded."""
+        written = self.written
+        struct.pack_into('=Q', self.memory, 24, written)
+        return struct.unpack_from('=h', self.memory, 32 + 4 * ((written - 1) % RING))[0] if written else None
+
+    def stop(self):
+        self.stopping.set()
+        if self.thread:
+            self.thread.join()
+        self.close()
+
+
+def constant(value):
+    return struct.pack('=hh', value, value) * 4800
+
+
+def snapshot(*devices):
+    lines = ['state\t0\t1\t0\t0\t0\t0\t0']
+    lines += [f'audio\t{address}\t{state}\t40\tDevice {address[:2]}' for address, state in devices]
+    return '\n'.join(lines + ['end', '']).encode()
+
+
+class Daemon:
+    """The daemon on stub PCMs in a directory of its own, with a fake bluetooth-daemon."""
+
+    def __init__(self, directory, devices=()):
+        self.directory = directory
+        self.path = os.path.join(directory, 'daemon.sock')
+        self.log = os.path.join(directory, 'log')
+        self.bluetooth = socket.socket(socket.AF_UNIX)
+        self.bluetooth.bind(os.path.join(directory, 'bluetooth.sock'))
+        self.bluetooth.listen(4)
+        self.bluetooth.settimeout(5)
+        with open(os.path.join(directory, 'alsa.conf'), 'w') as conf:
+            conf.write(f'pcm_type.stub {{ lib "{STUB}" }}\n')
+            conf.write(f'pcm.card {{ type stub dir "{directory}" name "card" }}\n')
+            conf.write(f'pcm.card_mic {{ type stub dir "{directory}" name "card_mic" value {CARD_MIC} }}\n')
+            for name, value in (('device', 0), ('device_mic', HEADSET_MIC)):
+                prefix = 'mic-' if value else ''
+                conf.write(f'pcm.{name} {{ @args [ ADDRESS ] @args.ADDRESS {{ type string }}\n'
+                           f' type stub dir "{directory}" value {value}\n'
+                           f' name {{ @func concat strings [ "{prefix}" $ADDRESS ] }} }}\n')
+        environment = dict(os.environ, ALSA_CONFIG_PATH=os.path.join(directory, 'alsa.conf'),
+                           MIXER_BLUETOOTH_SOCKET=os.path.join(directory, 'bluetooth.sock'))
+        with open(self.log, 'w') as log:
+            self.process = subprocess.Popen(
+                [DAEMON, '--socket', self.path, '--device', 'card', '--bluetooth-address-pcm', 'device',
+                 '--input-device', 'card_mic', '--bluetooth-input-address-pcm', 'device_mic'],
+                stderr=log, env=environment)
+        self.client, _ = self.bluetooth.accept()
+        self.devices(*devices)
+        assert wait_until(lambda: os.path.exists(self.path))
+        self.control = Connection(self.path)
+        self.streams = []
+
+    def devices(self, *devices):
+        self.client.sendall(snapshot(*devices))
+
+    def tell(self, name, what, on=True):
+        path = os.path.join(self.directory, f'{name}.{what}')
+        if on:
+            open(path, 'w').close()
+        else:
+            os.unlink(path)
+
+    def is_there(self, name, what):
+        return os.path.exists(os.path.join(self.directory, f'{name}.{what}'))
+
+    def played(self, name):
+        """The left samples written to a PCM so far."""
+        path = os.path.join(self.directory, f'{name}.raw')
+        if not os.path.exists(path):
+            return array.array('h')
+        with open(path, 'rb') as raw:
+            data = raw.read()
+        return array.array('h', data[:len(data) // 4 * 4])[::2]
+
+    def player(self, frames):
+        self.streams.append(Stream(self.path, PLAY).feed(frames))
+        return self.streams[-1]
+
+    def recorder(self):
+        self.streams.append(Stream(self.path, CAPTURE))
+        self.streams[-1].run()
+        return self.streams[-1]
+
+    def state(self):
+        reply, _ = self.control.ask(LIST)
+        assert reply.type == STATE
+        return reply.u.state
+
+    def answers(self):
+        """The longest of a few exchanges with the daemon, in seconds."""
+        longest = 0
+        for _ in range(20):
+            started = time.monotonic()
+            self.state()
+            longest = max(longest, time.monotonic() - started)
+            time.sleep(.01)
+        return longest
+
+    def choose_input(self, address=None):
+        choice = Choice(mode=1, addr=address.encode()) if address else Choice(mode=0)
+        reply, _ = self.control.ask(INPUT, choice=choice)
+        assert reply.type == OK
+
+    def lines(self):
+        with open(self.log) as log:
+            return log.read().splitlines()
+
+    def stop(self):
+        """Ends the daemon as systemd does, and returns how long it took."""
+        for stream in self.streams:
+            stream.stop()
+        self.control.close()
+        started = time.monotonic()
+        self.process.send_signal(signal.SIGTERM)
+        status = self.process.wait(timeout=10)
+        assert status == 0, (status, self.lines())
+        return time.monotonic() - started
+
+    def abandon(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        self.client.close()
+        self.bluetooth.close()
+
+
+@contextlib.contextmanager
+def daemon(*devices):
+    with tempfile.TemporaryDirectory(prefix='mg_streams_') as directory:
+        d = Daemon(directory, devices)
+        try:
+            yield d
+            if d.process.poll() is None:
+                d.stop()
+        except BaseException:
+            print('\n'.join(d.lines()))
+            raise
+        finally:
+            d.abandon()
+
+
+def test_slow_microphone():
+    """The microphone of a headset takes seconds to open: nothing else waits for it."""
+    with daemon((HEADSET, 'ready')) as d:
+        microphone = f'mic-{HEADSET_TEXT}'
+        recorder = d.recorder()
+        assert wait_until(lambda: recorder.heard() == CARD_MIC)
+        d.control.ask(OUTPUT, choice=Choice(mode=1))  # play on the card
+        player = d.player(constant(5000))
+        assert wait_until(player.advances)
+        d.tell(microphone, 'slow')
+        d.choose_input(HEADSET)
+        time.sleep(.2)
+        assert player.advances(1), 'the sound stops while the microphone opens'
+        assert d.answers() < .1
+        d.tell(microphone, 'slow', False)
+        assert wait_until(lambda: recorder.heard() == HEADSET_MIC)
+        # changing one's mind while it opens
+        d.choose_input()
+        assert wait_until(lambda: recorder.heard() == CARD_MIC)
+        d.tell(microphone, 'slow')
+        d.choose_input(HEADSET)
+        time.sleep(.2)
+        d.choose_input()
+        assert wait_until(lambda: recorder.heard() == CARD_MIC)
+        d.tell(microphone, 'slow', False)
+        time.sleep(.2)
+        assert recorder.heard() == CARD_MIC
+        assert not d.is_there(microphone, 'twice') and not d.is_there('card_mic', 'twice')
+
+
+def test_stop_with_a_stuck_microphone():
+    """A microphone that never opens does not keep the daemon from ending."""
+    with daemon((HEADSET, 'ready')) as d:
+        d.tell(f'mic-{HEADSET_TEXT}', 'slow')
+        d.choose_input(HEADSET)
+        d.recorder()
+        time.sleep(.3)
+        assert d.stop() < 4
+
+
+if __name__ == '__main__':
+    for name, function in sorted(globals().items()):
+        if name.startswith('test_'):
+            function()
+    print('streams: slow and stuck microphones passed')
