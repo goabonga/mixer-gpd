@@ -43,6 +43,8 @@ mixer --demo                    # no hardware, nothing written
 mixer --list                    # the controls
 mixer --get Speaker             # "41 on"
 mixer --set Speaker 5%+         # change a control, then print it like --get
+mixer --dump-config             # the default configuration file
+mixer --check-config            # validate the configuration file
 mixer --version
 ```
 
@@ -93,6 +95,17 @@ The interface reads `$XDG_CONFIG_HOME/mixer-gpd/config.toml` (by default
 `~/.config/mixer-gpd/config.toml`) when it exists. Values left out keep their
 defaults; an invalid file stops the interface with a message. The commands
 (`--list`, `--get`, `--set` and the others) do not read it.
+
+```bash
+mkdir -p ~/.config/mixer-gpd
+mixer --dump-config > ~/.config/mixer-gpd/config.toml   # start from the defaults
+mixer --check-config                                    # validate the file
+```
+
+`--check-config` prints the file it validated, or `defaults` when there is none,
+and fails with the reason when the file is invalid.
+[examples/config.toml](examples/config.toml) lists every setting with its default
+value.
 
 `[theme]` sets the colours (`foreground`, `background`, `bar`, `dark`, `soft`,
 `inactive`, `text`, `green`, `red`, `yellow`, `info`, `green_bright`,
