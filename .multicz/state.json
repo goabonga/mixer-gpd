@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "git_head": "621ef896198b60648239acfba2c5c4673330a325",
-  "git_head_short": "621ef89",
-  "timestamp": "2026-12-30T20:20:30Z",
+  "git_head": "6b3d43451787d3d9f351e585e96a39144c9e3f12",
+  "git_head_short": "6b3d434",
+  "timestamp": "2026-12-31T01:29:02Z",
   "components": {
     "mixer-gpd": {
-      "version": "0.1.0",
-      "tag": "v0.1.0",
+      "version": "0.2.0",
+      "tag": "v0.2.0",
       "tag_sha": null
     }
   }

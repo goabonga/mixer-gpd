@@ -4,6 +4,6 @@
 #ifndef MIXER_GPD_VERSION_H
 #define MIXER_GPD_VERSION_H
 
-#define MIXER_VERSION "0.1.0"
+#define MIXER_VERSION "0.2.0"
 
 #endif /* MIXER_GPD_VERSION_H */

@@ -3,6 +3,17 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.2.0] - 2026-12-31
+
+### Added
+
+- read the theme of the interface from config.toml (`ec94f47`)
+- add --dump-config and --check-config (`112e526`)
+- bind the keys of the interface in config.toml (`67ba7b3`)
+- show the keyboard shortcuts on F1 and ? in a closable dialog (`fc27193`)
+- leave the key hints of the header to the shortcuts dialog (`e75c947`)
+- show the version at the right end of the status bar (`b866a2a`)
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
