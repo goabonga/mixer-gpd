@@ -62,7 +62,7 @@ ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
 JSON_CFLAGS := $(shell $(PKG_CONFIG) --cflags json-c)
 JSON_LIBS := $(shell $(PKG_CONFIG) --libs json-c)
 
-MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/config.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
+MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/config.c src/help.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
 
 MIXER_OBJECTS := $(MIXER_OBJECT_SOURCES:src/%.c=$(BUILD)/%.o) $(BUILD)/toml_bridge.o
 

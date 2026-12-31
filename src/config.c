@@ -28,6 +28,7 @@ typedef struct {
 } action_spec;
 
 static const action_spec actions[MG_ACT_COUNT] = {
+    [MG_ACT_HELP] = {"help", {"F1", "?"}},
     [MG_ACT_QUIT] = {"quit", {"q"}},
     [MG_ACT_OUTPUT_PAGE] = {"output_page", {"1"}},
     [MG_ACT_INPUT_PAGE] = {"input_page", {"2"}},
