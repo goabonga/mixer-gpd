@@ -213,6 +213,32 @@ def test_audio_info():
         assert 'Input PCM: custom-in' in result.stdout and 'Output monitor: custom-out' in result.stdout
 
 
+def test_config():
+    dumped = run('--dump-config')
+    assert dumped.returncode == 0 and dumped.stdout.startswith('# mixer-gpd configuration'), dumped
+    example = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'examples', 'config.toml')
+    with open(example) as f:
+        assert f.read() == dumped.stdout, 'examples/config.toml is not what --dump-config prints'
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, XDG_CONFIG_HOME=directory)
+        path = os.path.join(directory, 'mixer-gpd', 'config.toml')
+        result = run('--check-config', env=env)
+        assert result.returncode == 0 and result.stdout == 'Configuration valid: defaults\n', result
+        os.mkdir(os.path.dirname(path))
+        with open(path, 'w') as f:
+            f.write(dumped.stdout)
+        result = run('--check-config', env=env)
+        assert result.returncode == 0 and result.stdout == f'Configuration valid: {path}\n', result
+        with open(path, 'w') as f:
+            f.write('[theme]\nbar = 300\n')
+        result = run('--check-config', env=env)
+        assert result.returncode == 1 and result.stdout == '', result
+        assert result.stderr == f'Invalid configuration: {path}: bar: expected -1..255, a color name or #RRGGBB\n'
+        # the commands do not read the file
+        assert run('--demo', '--get', 'Speaker', env=env).stdout == '50 on\n'
+        assert run('--dump-config', env=env).stdout == dumped.stdout
+
+
 def test_restore_missing_state():
     result = run('--restore', '/nonexistent/state')
     assert result.returncode == 0 and 'No saved state' in result.stdout, result
@@ -222,4 +248,4 @@ if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('cli: list, get, set, output, input, arguments, audio info and a missing state passed')
+    print('cli: list, get, set, output, input, arguments, audio info, configuration and a missing state passed')
