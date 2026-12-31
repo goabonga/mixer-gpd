@@ -81,8 +81,8 @@ shown. Since the interface listens to the mouse, selecting text in the terminal
 usually needs `Shift` held.
 
 The header shows a speaker icon and the two pages. The status bar shows `mixer-gpd`
-and its version on the left (yellow in the demo, red after a failure, followed by the
-failure message) and the card on the right. Starting the interface changes no
+on the left (yellow in the demo, red after a failure, followed by the failure
+message) and, on the right, the card then the version. Starting the interface changes no
 setting. Percentages follow the raw ALSA range, not a perceptual curve. The
 interface needs 44x12 characters and follows resizes. A Powerline or Nerd Font shows
 the chevrons and the icon; in a non-UTF-8 locale they are ASCII (`[v]` for the icon).
