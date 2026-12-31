@@ -21,8 +21,9 @@ HEADSET_TEXT = '06:05:04:03:02:01'
 SPEAKER = 'AABBCCDDEEFF01'
 SPEAKER_TEXT = 'FF:EE:DD:CC:BB:AA'
 RING = 9600  # frames: 200 ms, what applications ask for
-PLAY, ACCEPT, REFUSE, TICK, LIST, STATE, SET, OK, OUTPUT, CAPTURE, INPUT = range(1, 12)
-AUTO, ONLY_CARD, ONLY_DEVICE = range(3)
+PLAY, ACCEPT, REFUSE, TICK, LIST, STATE, SET, OK, OUTPUT, CAPTURE, INPUT, ROUTES = range(1, 13)
+AUTO, ONLY_CARD, ONLY_DEVICE, DEFAULT = range(4)
+OF_APP, LIST_ROUTES = 0x100, 0x200
 CARD_MIC, HEADSET_MIC = 1000, 2000
 
 
@@ -48,12 +49,21 @@ class Set(ctypes.Structure):
 
 
 class Choice(ctypes.Structure):
-    _fields_ = [('mode', ctypes.c_int32), ('addr', ctypes.c_char * 15)]
+    _fields_ = [('mode', ctypes.c_int32), ('addr', ctypes.c_char * 15), ('id', ctypes.c_char * 40)]
+
+
+class Route(ctypes.Structure):
+    _fields_ = [('id', ctypes.c_char * 40), ('mode', ctypes.c_int32), ('addr', ctypes.c_char * 15),
+                ('plays', ctypes.c_int32), ('plays_addr', ctypes.c_char * 15)]
+
+
+class Routes(ctypes.Structure):
+    _fields_ = [('count', ctypes.c_uint32), ('apps', Route * 16)]
 
 
 class Payload(ctypes.Union):
     _fields_ = [('frames', ctypes.c_uint32), ('accept', Accept), ('error', ctypes.c_int32), ('state', State),
-                ('set', Set), ('choice', Choice)]
+                ('set', Set), ('choice', Choice), ('routes', Routes)]
 
 
 class Message(ctypes.Structure):
@@ -248,6 +258,19 @@ class Daemon:
         reply, _ = self.control.ask(OUTPUT, choice=Choice(mode=mode, addr=(address or '').encode()))
         assert reply.type == OK
 
+    def route(self, app, mode, address=None):
+        """Chooses the output of one application."""
+        choice = Choice(mode=OF_APP | mode, addr=(address or '').encode(), id=app.id.encode())
+        reply, _ = self.control.ask(OUTPUT, choice=choice)
+        assert reply.type == OK, reply.u.error
+
+    def routes(self):
+        """What was chosen for each application, and where it plays."""
+        reply, _ = self.control.ask(OUTPUT, choice=Choice(mode=LIST_ROUTES))
+        assert reply.type == ROUTES
+        return {app.id.decode(): (app.mode, app.addr.decode(), app.plays, app.plays_addr.decode())
+                for app in reply.u.routes.apps[:reply.u.routes.count]}
+
     def hears(self, name, value, seconds=5):
         """Waits until a PCM plays value, and nothing else."""
         return wait_until(lambda: set(self.played(name)[-480:]) == {value}, seconds)
@@ -416,8 +439,115 @@ def test_several_devices():
         assert d.hears(SPEAKER_TEXT, 5000) and not d.played('any') and not d.played(HEADSET_TEXT)
 
 
+def test_application_outputs():
+    """Each application is heard on its output and only there, whatever happens to the others."""
+    with daemon((HEADSET, 'ready'), (SPEAKER, 'ready')) as d:
+        d.choose(ONLY_CARD)
+        first, second, third = (d.player(constant(v)) for v in (1000, 200, 30))
+        assert d.hears('card', 1230)
+        d.route(second, ONLY_DEVICE, HEADSET)
+        d.route(third, ONLY_DEVICE, SPEAKER.lower())
+        assert d.hears('card', 1000) and d.hears(HEADSET_TEXT, 200) and d.hears(SPEAKER_TEXT, 30)
+        assert d.routes() == {first.id: (DEFAULT, '', ONLY_CARD, ''),
+                              second.id: (ONLY_DEVICE, HEADSET, ONLY_DEVICE, HEADSET),
+                              third.id: (ONLY_DEVICE, SPEAKER.lower(), ONLY_DEVICE, SPEAKER.lower())}
+        assert set(d.played(HEADSET_TEXT)) <= {0, 200} and set(d.played(SPEAKER_TEXT)) <= {0, 30}
+        # its volume and its mute follow it
+        d.control.ask(SET, set=Set(id=second.id.encode(), percent=-1, muted=1))
+        assert d.hears(HEADSET_TEXT, 0) and d.hears('card', 1000)
+        d.control.ask(SET, set=Set(id=second.id.encode(), percent=-1, muted=0))
+        assert d.hears(HEADSET_TEXT, 200)
+        # a headset that stops holds back neither the others nor the daemon
+        d.tell(HEADSET_TEXT, 'stuck')
+        time.sleep(.2)
+        assert first.advances(1) and third.advances() and d.answers() < .1
+        # the card stands in for it, and it comes back by itself
+        assert wait_until(lambda: d.hears('card', 1200, .1), 6)
+        d.tell(HEADSET_TEXT, 'stuck', False)
+        assert wait_until(lambda: d.hears('card', 1000, .1), 12) and d.hears(HEADSET_TEXT, 200)
+        d.devices((SPEAKER, 'ready'))
+        assert d.hears('card', 1200)
+        assert d.routes()[second.id] == (ONLY_DEVICE, HEADSET, ONLY_CARD, '')
+        d.devices((SPEAKER, 'ready'), (HEADSET, 'ready'))
+        assert d.hears(HEADSET_TEXT, 200) and d.hears('card', 1000)
+        assert d.routes()[second.id] == (ONLY_DEVICE, HEADSET, ONLY_DEVICE, HEADSET)
+        # the default changes: only those that follow it move
+        d.choose(ONLY_DEVICE, SPEAKER)
+        assert d.hears(SPEAKER_TEXT, 1030) and d.hears(HEADSET_TEXT, 200)
+        assert wait_until(lambda: not d.is_there('card', 'open')), 'the card stays open'
+        d.route(first, ONLY_CARD)
+        assert d.hears('card', 1000) and d.hears(SPEAKER_TEXT, 30)
+        d.route(first, DEFAULT)
+        assert d.hears(SPEAKER_TEXT, 1030)
+        for name in ('card', HEADSET_TEXT, SPEAKER_TEXT):
+            assert not d.is_there(name, 'twice'), name
+
+
+def test_shared_output():
+    """Automatic and an address that are the same device share one output."""
+    with daemon((HEADSET, 'ready')) as d:
+        first, second = d.player(constant(1000)), d.player(constant(200))
+        assert d.hears('any', 1200)
+        d.route(second, ONLY_DEVICE, HEADSET)
+        time.sleep(.3)
+        assert d.hears('any', 1200) and not d.played(HEADSET_TEXT)
+        # automatic comes to a device that an application already has
+        d.choose(ONLY_CARD)
+        assert d.hears('card', 1000) and d.hears('any', 200)
+        d.choose(AUTO)
+        assert d.hears('any', 1200) and not d.played(HEADSET_TEXT)
+        assert first.advances() and not d.is_there('any', 'twice')
+
+
+def test_output_is_remembered():
+    """The output of an application is kept by its name; one that waits starts where it was sent."""
+    with daemon((HEADSET, 'ready')) as d:
+        d.choose(ONLY_CARD)
+        player = d.player(constant(1000))
+        assert d.hears('card', 1000)
+        player.run(False)
+        time.sleep(.2)
+        played = len([v for v in d.played('card') if v])
+        d.route(player, ONLY_DEVICE, HEADSET)
+        time.sleep(.2)
+        player.run()
+        assert d.hears(HEADSET_TEXT, 1000)
+        assert len([v for v in d.played('card') if v]) == played, 'it is heard where it was before'
+        player.stop()
+        assert wait_until(lambda: not d.routes())
+        again = d.player(constant(1000))
+        assert again.id == player.id and d.routes()[again.id][:2] == (ONLY_DEVICE, HEADSET)
+        played = len([v for v in d.played('card') if v])
+        assert d.hears(HEADSET_TEXT, 1000) and len([v for v in d.played('card') if v]) == played
+
+
+def test_without_card():
+    """No card: its applications go on in silence, and the ones of a headset are heard."""
+    with daemon((HEADSET, 'ready')) as d:
+        d.tell('card', 'refuse')
+        d.choose(ONLY_CARD)
+        first, second = d.player(constant(1000)), d.player(constant(200))
+        d.route(second, ONLY_DEVICE, HEADSET)
+        assert wait_until(first.advances) and d.hears(HEADSET_TEXT, 200)
+        d.tell('card', 'refuse', False)
+        assert d.hears('card', 1000)
+
+
+def test_refused_routes():
+    with daemon() as d:
+        player = d.player(constant(1000))
+        for error, choice in ((22, Choice(mode=OF_APP | AUTO, id=player.id.encode())),
+                              (22, Choice(mode=OF_APP | 9, id=player.id.encode())),
+                              (22, Choice(mode=OF_APP | ONLY_DEVICE, addr=b'xyz', id=player.id.encode())),
+                              (22, Choice(mode=DEFAULT)),
+                              (2, Choice(mode=OF_APP | ONLY_CARD, id=b'nobody-1'))):
+            reply, _ = d.control.ask(OUTPUT, choice=choice)
+            assert reply.type == REFUSE and reply.u.error == error, (error, reply.u.error)
+        assert d.routes()[player.id][0] == DEFAULT
+
+
 if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('streams: slow, stuck, failing and several outputs, slow and stuck microphones passed')
+    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones passed')

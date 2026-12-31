@@ -9,9 +9,11 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -87,6 +89,80 @@ static mg_ring *start_player(const char *path, int *fd, mg_msg *reply)
 	return ring;
 }
 
+/* The output of one application, set and read back. */
+static void test_app_output(mg_client *client, const char *id)
+{
+	mg_daemon_state state;
+
+	CHECK(mg_client_state(client, &state) == 0 && state.routes_known);
+	CHECK(strcmp(state.routes[0].id, id) == 0);
+	CHECK(state.routes[0].mode == MG_OUTPUT_DEFAULT);
+	/* nobody drives the outputs of this server */
+	CHECK(state.routes[0].plays == MG_OUTPUT_AUTO);
+	CHECK(mg_client_set_app_output(client, id, MG_OUTPUT_DEVICE,
+				       "0123456789ABCD") == 0);
+	CHECK(mg_client_state(client, &state) == 0 &&
+	      state.routes[0].mode == MG_OUTPUT_DEVICE &&
+	      strcmp(state.routes[0].addr, "0123456789ABCD") == 0);
+	CHECK(state.output_mode == MG_OUTPUT_AUTO);
+	CHECK(mg_client_set_app_output(client, id, MG_OUTPUT_DEVICE, NULL) ==
+	      -EINVAL);
+	CHECK(mg_client_set_app_output(client, id, MG_OUTPUT_AUTO, NULL) ==
+	      -EINVAL);
+	CHECK(mg_client_set_app_output(client, "nobody-9", MG_OUTPUT_CARD,
+				       NULL) == -ENOENT);
+	CHECK(mg_client_set_app_output(client, id, MG_OUTPUT_DEFAULT, NULL) ==
+	      0);
+	CHECK(mg_client_state(client, &state) == 0 &&
+	      state.routes[0].mode == MG_OUTPUT_DEFAULT &&
+	      !state.routes[0].addr[0]);
+}
+
+/* A daemon that knows nothing of the outputs of the applications: it refuses
+ * the modes it does not know. */
+static void *serve_old(void *listener)
+{
+	int fd = accept4(*(int *)listener, NULL, NULL, SOCK_CLOEXEC);
+	mg_msg request;
+
+	while (mg_proto_recv(fd, &request, NULL) == 0) {
+		mg_msg reply = {.version = MG_PROTO_VERSION,
+				.type = MG_MSG_REFUSE};
+
+		if (request.type == MG_MSG_LIST) {
+			reply.type = MG_MSG_STATE;
+			reply.u.state.count = 1;
+			snprintf(reply.u.state.clients[0].id, MG_PROTO_ID_MAX,
+				 "old-1");
+		} else {
+			reply.u.refuse.error = EINVAL;
+		}
+		mg_proto_send(fd, &reply, -1);
+	}
+	close(fd);
+	return NULL;
+}
+
+static void test_old_daemon(const char *path)
+{
+	int listener = mg_proto_listen(path);
+	mg_client *client = mg_client_create(path);
+	mg_daemon_state state;
+	pthread_t thread;
+
+	CHECK(listener >= 0 && client != NULL);
+	CHECK(pthread_create(&thread, NULL, serve_old, &listener) == 0);
+	for (int i = 0; i < 3; i++)
+		CHECK(mg_client_state(client, &state) == 0 &&
+		      state.count == 1 && !state.routes_known);
+	CHECK(mg_client_set_app_output(client, "old-1", MG_OUTPUT_CARD, NULL) ==
+	      -EINVAL);
+	mg_client_destroy(client);
+	pthread_join(thread, NULL);
+	close(listener);
+	unlink(path);
+}
+
 int main(void)
 {
 	char dir[] = "/tmp/mg_client_XXXXXX";
@@ -143,6 +219,8 @@ int main(void)
 	CHECK(mg_client_set_output(client, MG_OUTPUT_DEVICE, NULL) == -EINVAL);
 	CHECK(mg_client_set_output(client, MG_OUTPUT_AUTO, NULL) == 0);
 
+	test_app_output(client, id);
+
 	/* The same for the microphone. */
 	CHECK(state.input_mode == MG_INPUT_CARD);
 	CHECK(mg_client_set_input(client, MG_INPUT_DEVICE, "0123456789ABCD") ==
@@ -166,7 +244,9 @@ int main(void)
 	mg_client_destroy(NULL);
 	close(player);
 	unlink(path);
+	test_old_daemon(path);
 	rmdir(dir);
 	return check_finish("client: state, volume and mute by id, missing "
-			    "daemon, reconnection");
+			    "daemon, reconnection, output of an application, "
+			    "older daemon");
 }
