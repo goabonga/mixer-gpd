@@ -35,17 +35,25 @@ typedef struct {
 	bool muted;
 	uint32_t gain;
 	unsigned int output; /* the one that mixes it */
+	/* only the servicing thread uses these: what a controller chose, and
+	 * where it is heard */
+	int mode;
+	char address[MG_PROTO_ADDR_MAX];
+	int plays;
+	char plays_address[MG_PROTO_ADDR_MAX];
 	mg_ring *ring;
 	size_t size;
 	mg_levels levels;
 } client;
 
-/* Volume and mute of a player id, kept after the player left. */
+/* Volume, mute and output of a player id, kept after the player left. */
 typedef struct {
 	bool used;
 	char id[MG_PROTO_ID_MAX];
 	int percent;
 	bool muted;
+	int mode;
+	char address[MG_PROTO_ADDR_MAX];
 } remembered;
 
 /*
@@ -85,6 +93,8 @@ static void remember(mg_server *s, const client *c)
 	snprintf(slot->id, sizeof(slot->id), "%s", c->id);
 	slot->percent = c->percent;
 	slot->muted = c->muted;
+	slot->mode = c->mode;
+	memcpy(slot->address, c->address, sizeof(slot->address));
 }
 
 static void drop(mg_server *s, client *c)
@@ -241,11 +251,14 @@ static void play(mg_server *s, client *c, const mg_msg *request)
 	generate_id(s, c);
 	c->percent = 100;
 	c->muted = false;
+	c->mode = MG_OUTPUT_DEFAULT;
 	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++) {
 		if (!s->memory[i].used || strcmp(s->memory[i].id, c->id) != 0)
 			continue;
 		c->percent = s->memory[i].percent;
 		c->muted = s->memory[i].muted;
+		c->mode = s->memory[i].mode;
+		memcpy(c->address, s->memory[i].address, sizeof(c->address));
 	}
 	c->gain = c->muted ? 0 : mg_gain_from_percent(c->percent);
 	pthread_mutex_lock(&s->lock);
@@ -373,11 +386,72 @@ static bool address_valid(const char *text)
 	return true;
 }
 
+static void list_routes(mg_server *s, client *c)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_ROUTES};
+
+	for (int i = 0;
+	     i < CLIENTS_MAX && reply.u.routes.count < MG_PROTO_CLIENTS_MAX;
+	     i++) {
+		const client *p = &s->clients[i];
+		mg_route_info *info;
+
+		if (!live_player(p))
+			continue;
+		info = &reply.u.routes.apps[reply.u.routes.count++];
+		memcpy(info->id, p->id, sizeof(info->id));
+		info->mode = p->mode;
+		memcpy(info->addr, p->address, sizeof(info->addr));
+		info->plays = p->plays;
+		memcpy(info->plays_addr, p->plays_address,
+		       sizeof(info->plays_addr));
+	}
+	mg_proto_send(c->fd, &reply, -1);
+}
+
+/* The output of one application, kept with its volume. */
+static void choose_app_output(mg_server *s, client *c, const mg_msg *request)
+{
+	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_OK};
+	int mode = request->u.output.mode & ~MG_OUTPUT_OF_APP;
+	char id[MG_PROTO_ID_MAX];
+	client *target;
+
+	snprintf(id, sizeof(id), "%.*s", MG_PROTO_ID_MAX - 1,
+		 request->u.output.id);
+	target = find_player(s, id);
+	if (mode < MG_OUTPUT_CARD || mode > MG_OUTPUT_DEFAULT ||
+	    (mode == MG_OUTPUT_DEVICE &&
+	     !address_valid(request->u.output.addr))) {
+		refuse(c, EINVAL);
+		return;
+	}
+	if (!target) {
+		refuse(c, ENOENT);
+		return;
+	}
+	target->mode = mode;
+	memset(target->address, 0, sizeof(target->address));
+	if (mode == MG_OUTPUT_DEVICE)
+		memcpy(target->address, request->u.output.addr,
+		       MG_PROTO_ADDR_MAX - 1);
+	remember(s, target);
+	mg_proto_send(c->fd, &reply, -1);
+}
+
 static void choose_output(mg_server *s, client *c, const mg_msg *request)
 {
 	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_OK};
 	int mode = request->u.output.mode;
 
+	if (mode == MG_OUTPUT_LIST) {
+		list_routes(s, c);
+		return;
+	}
+	if (mode >= 0 && (mode & MG_OUTPUT_OF_APP)) {
+		choose_app_output(s, c, request);
+		return;
+	}
 	if (mode < MG_OUTPUT_AUTO || mode > MG_OUTPUT_DEVICE ||
 	    (mode == MG_OUTPUT_DEVICE &&
 	     !address_valid(request->u.output.addr))) {
@@ -563,7 +637,10 @@ unsigned int mg_server_players(const mg_server *s, mg_server_player *players,
 		players[n++] = (mg_server_player){
 		    .slot = i,
 		    .running = atomic_load(&c->ring->running) != 0,
-		    .output = c->output};
+		    .output = c->output,
+		    .id = c->id,
+		    .mode = c->mode,
+		    .address = c->address};
 	}
 	return n;
 }
@@ -573,6 +650,18 @@ void mg_server_attach(mg_server *s, unsigned int slot, unsigned int output)
 	pthread_mutex_lock(&s->lock);
 	s->clients[slot].output = output;
 	pthread_mutex_unlock(&s->lock);
+}
+
+void mg_server_note_place(mg_server *s, unsigned int slot, int mode,
+			  const char *address)
+{
+	client *c = &s->clients[slot];
+
+	c->plays = mode;
+	memset(c->plays_address, 0, sizeof(c->plays_address));
+	if (mode == MG_OUTPUT_DEVICE)
+		snprintf(c->plays_address, sizeof(c->plays_address), "%s",
+			 address);
 }
 
 unsigned int mg_server_player_output(const mg_server *s, unsigned int slot)

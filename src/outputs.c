@@ -166,6 +166,17 @@ static place default_place(mg_outputs *o, double now)
 	return (place){.kind = CARD};
 }
 
+/* The place of an application: the one chosen for it, or the default. */
+static place player_place(const mg_outputs *o, const mg_server_player *player,
+			  const place *common, double now)
+{
+	if (player->mode == MG_OUTPUT_DEVICE)
+		return place_of_device(o, player->address, now);
+	if (player->mode == MG_OUTPUT_CARD)
+		return (place){.kind = CARD};
+	return *common;
+}
+
 /* ---- the outputs ---- */
 
 /* The output at a place that is not closing, or NULL. */
@@ -316,6 +327,7 @@ static output *output_for(mg_outputs *o, place where, double now)
 	return out ? out : open_output(o, &where, now);
 }
 
+/* Logs where the applications without an output of their own play. */
 static void announce(mg_outputs *o, const output *out)
 {
 	if (out->where.kind == NOWHERE || !strcmp(o->announced, out->name))
@@ -340,8 +352,13 @@ static void place_player(mg_outputs *o, const mg_server_player *player,
 					 wanted->number);
 			if (current) /* closed, unless others play there */
 				current->used_at = 0;
+			if (player->mode != MG_OUTPUT_DEFAULT &&
+			    wanted->where.kind != NOWHERE)
+				fprintf(stderr, "Output of %s: %s\n",
+					player->id, wanted->name);
 		}
-		announce(o, wanted);
+		if (player->mode == MG_OUTPUT_DEFAULT)
+			announce(o, wanted);
 	} else if (current) {
 		current->used_at = now;
 	}
@@ -359,13 +376,19 @@ void mg_outputs_service(mg_outputs *o, double now)
 	count = mg_server_players(o->server, players, MG_PROTO_CLIENTS_MAX);
 	for (unsigned int i = 0; i < count; i++) {
 		const mg_server_player *player = &players[i];
+		place where = player_place(o, player, &common, now);
 
+		mg_server_note_place(o->server, player->slot,
+				     where.kind == DEVICE ? MG_OUTPUT_DEVICE
+							  : MG_OUTPUT_CARD,
+				     where.address);
 		if (player->running) {
-			o->automatic_at = now;
-			place_player(o, player, &common, now);
+			if (player->mode == MG_OUTPUT_DEFAULT)
+				o->automatic_at = now;
+			place_player(o, player, &where, now);
 		} else if (player->output &&
 			   !same_place(&o->outputs[player->output].where,
-				       &common)) {
+				       &where)) {
 			/* it must not start again where it was */
 			mg_server_attach(o->server, player->slot, 0);
 		}

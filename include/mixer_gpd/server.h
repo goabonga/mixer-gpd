@@ -33,9 +33,12 @@ void mg_server_service(mg_server *server);
 #define MG_SERVER_OUTPUTS 16
 
 typedef struct {
+	const char *id;
+	const char *address; /* of the device, for MG_OUTPUT_DEVICE */
+	int mode; /* what a controller chose for it: MG_OUTPUT_DEFAULT... */
 	unsigned int slot; /* designates it, until the next service */
-	bool running;	   /* started, and has not stopped */
 	unsigned int output;
+	bool running; /* started, and has not stopped */
 } mg_server_player;
 
 /* Fills players (at most max) and returns how many. */
@@ -47,6 +50,11 @@ void mg_server_attach(mg_server *server, unsigned int slot,
 		      unsigned int output);
 unsigned int mg_server_player_output(const mg_server *server,
 				     unsigned int slot);
+
+/* Reported to controllers: the place where a player is to be heard, as an
+ * MG_OUTPUT_* mode and, for MG_OUTPUT_DEVICE, an address. */
+void mg_server_note_place(mg_server *server, unsigned int slot, int mode,
+			  const char *address);
 
 /* Every player of an output goes back to 0. */
 void mg_server_detach(mg_server *server, unsigned int output);
