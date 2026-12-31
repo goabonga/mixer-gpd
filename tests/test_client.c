@@ -32,7 +32,7 @@ static void *serve(void *unused)
 	(void)unused;
 	while (!atomic_load(&stopping)) {
 		mg_server_service(server);
-		mg_server_mix(server, block, 480);
+		mg_server_mix(server, 0, block, 480);
 		nap(5);
 	}
 	return NULL;

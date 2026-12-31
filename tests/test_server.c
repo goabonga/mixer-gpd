@@ -90,7 +90,7 @@ static void feed_both(player *a, player *b, int16_t out[2 * PERIOD])
 {
 	feed(a, 10000);
 	feed(b, 20000);
-	mg_server_mix(server, out, PERIOD);
+	mg_server_mix(server, 0, out, PERIOD);
 }
 
 int main(void)
@@ -146,7 +146,7 @@ int main(void)
 	atomic_store(&a.ring->running, 1);
 	atomic_store(&b.ring->running, 1);
 	CHECK(mg_server_running(server) == 2);
-	mg_server_mix(server, out, PERIOD);
+	mg_server_mix(server, 0, out, PERIOD);
 	CHECK(out[10] == 30000 && out[11] == 30000);
 	CHECK(mg_proto_recv(a.fd, &tick, &memory) == 0 &&
 	      tick.type == MG_MSG_TICK);
@@ -349,7 +349,7 @@ int main(void)
 
 	/* A running player that starves counts an underrun and adds silence. */
 	before = atomic_load(&a.ring->underruns);
-	mg_server_mix(server, out, PERIOD);
+	mg_server_mix(server, 0, out, PERIOD);
 	CHECK(atomic_load(&a.ring->underruns) == before + 1 && out[0] == 0);
 
 	/* A player that leaves frees its id; the next one gets it back with

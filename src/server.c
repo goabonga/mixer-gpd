@@ -9,6 +9,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,7 @@ typedef struct {
 	int percent;
 	bool muted;
 	uint32_t gain;
+	unsigned int output; /* the one that mixes it */
 	mg_ring *ring;
 	size_t size;
 	mg_levels levels;
@@ -50,7 +52,7 @@ struct mg_server {
 	client clients[CLIENTS_MAX];
 	remembered memory[MG_PROTO_CLIENTS_MAX];
 	unsigned int next_memory;
-	mg_levels mix;
+	mg_levels mix[MG_SERVER_OUTPUTS]; /* what each output plays */
 	bool output_open;
 	int output_mode;
 	char output_addr[MG_PROTO_ADDR_MAX];
@@ -265,10 +267,25 @@ static void capture(client *c, const mg_msg *request)
 	close(memory);
 }
 
+/* The loudest of the outputs: they are heard apart, so they do not add up. */
+static mg_level_reading take_mix(mg_server *s)
+{
+	mg_level_reading loudest = mg_levels_take(&s->mix[0]);
+
+	for (unsigned int i = 1; i < MG_SERVER_OUTPUTS; i++) {
+		mg_level_reading level = mg_levels_take(&s->mix[i]);
+
+		loudest.rms_db = fmax(loudest.rms_db, level.rms_db);
+		loudest.peak_db = fmax(loudest.peak_db, level.peak_db);
+		loudest.clipped = loudest.clipped || level.clipped;
+	}
+	return loudest;
+}
+
 static void list(mg_server *s, client *c)
 {
 	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_STATE};
-	mg_level_reading mix = mg_levels_take(&s->mix);
+	mg_level_reading mix = take_mix(s);
 
 	reply.u.state.clipped = mix.clipped;
 	reply.u.state.rms_db = (float)mix.rms_db;
@@ -459,7 +476,8 @@ void mg_server_service(mg_server *s)
 	}
 }
 
-void mg_server_mix(mg_server *s, int16_t *out, uint32_t frames)
+void mg_server_mix(mg_server *s, unsigned int output, int16_t *out,
+		   uint32_t frames)
 {
 	int32_t accumulator[2 * BLOCK_MAX];
 	int16_t block[2 * BLOCK_MAX];
@@ -475,7 +493,8 @@ void mg_server_mix(mg_server *s, int16_t *out, uint32_t frames)
 		mg_msg tick = {.version = MG_PROTO_VERSION,
 			       .type = MG_MSG_TICK};
 
-		if (!live_player(c) || !atomic_load(&c->ring->running))
+		if (!live_player(c) || c->output != output ||
+		    !atomic_load(&c->ring->running))
 			continue;
 		memset(block, 0, sizeof(int16_t) * 2 * frames);
 		got = mg_ring_read(c->ring, block, frames);
@@ -490,7 +509,7 @@ void mg_server_mix(mg_server *s, int16_t *out, uint32_t frames)
 		mg_proto_send(c->fd, &tick, -1);
 	}
 	mg_mix_finish(accumulator, out, frames, &clipped);
-	mg_levels_add(&s->mix, out, frames, clipped);
+	mg_levels_add(&s->mix[output], out, frames, clipped);
 }
 
 unsigned int mg_server_running(const mg_server *s)

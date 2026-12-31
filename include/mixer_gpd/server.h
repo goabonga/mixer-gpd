@@ -24,11 +24,15 @@ void mg_server_destroy(mg_server *server);
 /* Handles pending connections and messages without blocking. */
 void mg_server_service(mg_server *server);
 
+/* Outputs are numbered from 0, where every player starts. */
+#define MG_SERVER_OUTPUTS 16
+
 /*
- * Mixes frames of every running player into out (S16 stereo); players are
- * told by a TICK that audio was consumed.
+ * Mixes frames of every running player of an output into out (S16 stereo);
+ * players are told by a TICK that audio was consumed.
  */
-void mg_server_mix(mg_server *server, int16_t *out, uint32_t frames);
+void mg_server_mix(mg_server *server, unsigned int output, int16_t *out,
+		   uint32_t frames);
 
 /* Players that started and have not stopped. */
 unsigned int mg_server_running(const mg_server *server);

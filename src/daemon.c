@@ -191,7 +191,7 @@ static void play_period(mg_server *server, snd_pcm_t **pcm, int16_t *block,
 {
 	snd_pcm_sframes_t written;
 
-	mg_server_mix(server, block, period);
+	mg_server_mix(server, 0, block, period);
 	written = snd_pcm_writei(*pcm, block, period);
 	if (written < 0)
 		written = snd_pcm_recover(*pcm, (int)written, 1);
@@ -426,7 +426,7 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 			struct timespec pause = {0,
 						 (long)(1e9 * period / RATE)};
 
-			mg_server_mix(server, block, period);
+			mg_server_mix(server, 0, block, period);
 			nanosleep(&pause, NULL);
 		} else {
 			wait_for_clients(server, recording ? period_ms : 1000);
