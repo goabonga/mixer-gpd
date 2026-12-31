@@ -130,6 +130,26 @@ static void test_errors(void)
 	}
 }
 
+static void test_dump_is_valid(void)
+{
+	mg_config c;
+	mg_config defaults;
+	char error[512] = "";
+	FILE *f = fopen(path, "w");
+
+	CHECK(f != NULL);
+	if (!f)
+		return;
+	mg_config_dump(f);
+	fclose(f);
+	CHECK(mg_config_load(&c, error, sizeof(error)));
+	CHECK(strcmp(c.path, path) == 0);
+	mg_config_default(&defaults);
+	CHECK(memcmp(&c.palette, &defaults.palette, sizeof(c.palette)) == 0);
+	CHECK(c.foreground == defaults.foreground);
+	CHECK(c.background == defaults.background);
+}
+
 static void test_unreadable(void)
 {
 	mg_config c;
@@ -158,10 +178,11 @@ int main(void)
 	test_missing_file();
 	test_theme();
 	test_errors();
+	test_dump_is_valid();
 	test_unreadable();
 	CHECK(load("[theme]\nbar = 17\n", &c, error, sizeof(error)));
 	test_home();
 	rmdir(home);
 	return check_finish(
-	    "config: location, theme, colours and refused files");
+	    "config: location, theme, colours, dump and refused files");
 }
