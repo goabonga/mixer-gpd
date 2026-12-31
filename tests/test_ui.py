@@ -279,6 +279,9 @@ def drive(term, home):
         # the header carries an icon, not a name
         assert (b'\xef\x80\xa8' if term == 'xterm-256color' else b'[v]') in output
         assert b'MIXER GPD' not in output
+        # nor key hints, which the shortcuts dialog lists
+        for text in (b'+/- volume', b'm mute', b'o output/input', b'q quit'):
+            assert text not in output, text
         # no clock in the status bar
         assert re.search(rb'\d\d:\d\d', output) is None
         # no count, key hint or startup notice line under the controls
