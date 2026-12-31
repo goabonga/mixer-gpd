@@ -56,6 +56,7 @@ static void test_default_keys(void)
 		int key;
 		mg_action action;
 	} keys[] = {
+	    {KEY_F(1), MG_ACT_HELP},   {'?', MG_ACT_HELP},
 	    {'q', MG_ACT_QUIT},	       {'1', MG_ACT_OUTPUT_PAGE},
 	    {'2', MG_ACT_INPUT_PAGE},  {'\t', MG_ACT_SWITCH_PAGE},
 	    {KEY_UP, MG_ACT_UP},       {KEY_DOWN, MG_ACT_DOWN},
@@ -73,6 +74,7 @@ static void test_default_keys(void)
 	/* every action has a key */
 	for (size_t a = 0; a < MG_ACT_COUNT; a++)
 		CHECK(c.bindings[a].count > 0);
+	CHECK(strcmp(c.bindings[MG_ACT_HELP].label, "F1 / ?") == 0);
 	CHECK(strcmp(c.bindings[MG_ACT_VOLUME_UP].label, "+ / Right") == 0);
 	CHECK(strcmp(c.bindings[MG_ACT_REDRAW].label, "Ctrl+L") == 0);
 }
@@ -179,6 +181,8 @@ static void test_errors(void)
 	    {"[keybindings]\nfly = \"f\"\n", "fly: unknown action"},
 	    {"[keybindings]\nquit = []\n", "quit: must have a shortcut"},
 	    {"[keybindings]\nquit = \"Hyper+X\"\n", "quit: invalid shortcut"},
+	    {"[keybindings]\nquit = \"?\"\n",
+	     "keybindings: conflict between help and quit"},
 	    {"[keybindings]\nmute = \"q\"\n",
 	     "keybindings: conflict between quit and mute"},
 	    {"[keybindings]\nup = \"k\"\ndown = [\"j\", \"k\"]\n",

@@ -93,7 +93,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth $(BUILD)/test_config ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth $(BUILD)/test_config $(BUILD)/test_help ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
@@ -107,6 +107,7 @@ test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_
 	$(BUILD)/test_meter
 	$(BUILD)/test_bluetooth
 	$(BUILD)/test_config
+	$(BUILD)/test_help
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_cli.py
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_ui.py
 	$(BUILD)/test_routing
@@ -173,6 +174,11 @@ CONFIG_SOURCES := src/config.c $(BUILD)/toml_bridge.o
 $(BUILD)/test_config: tests/test_config.c $(CONFIG_SOURCES) $(HEADERS) $(CTUI_DEP) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(JSON_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_config.c $(CONFIG_SOURCES) \
+		$(CTUI_LIBS) $(NCURSES_LIBS) $(JSON_LIBS) $(CXXLIBS)
+
+$(BUILD)/test_help: tests/test_help.c src/help.c $(CONFIG_SOURCES) $(HEADERS) $(CTUI_DEP) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(JSON_CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_help.c src/help.c $(CONFIG_SOURCES) \
 		$(CTUI_LIBS) $(NCURSES_LIBS) $(JSON_LIBS) $(CXXLIBS)
 
 $(BUILD)/test_routing: tests/test_routing.c routing/99-mixer.conf | $(BUILD)
