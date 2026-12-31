@@ -1,4 +1,17 @@
 # mixer-gpd configuration; unspecified values retain their defaults.
+[keybindings]
+quit = ["q"]
+output_page = ["1"]
+input_page = ["2"]
+switch_page = ["Tab"]
+up = ["Up"]
+down = ["Down"]
+volume_up = ["+", "Right"]
+volume_down = ["-", "Left"]
+mute = ["m"]
+device = ["o"]
+checkbox = ["Space"]
+redraw = ["Ctrl+L"]
 
 # xterm-256 indexes (-1 = terminal default), names or #RRGGBB strings
 [theme]

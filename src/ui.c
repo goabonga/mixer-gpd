@@ -208,6 +208,7 @@ static void collect(mg_mixer *m, int page, page_list *list, char *notice,
 
 typedef struct {
 	mg_mixer *mixer;
+	const mg_config *settings;
 	const char *card;
 	bool demo;
 	mg_meter *meter;
@@ -392,15 +393,20 @@ static void draw_signals(ui_state *u, double dt)
 /* Where the daemon plays or records, at the right of the title of the page. */
 static void draw_destination(const ui_state *u)
 {
+	const mg_binding *key = &u->settings->bindings[MG_ACT_DEVICE];
 	char label[MG_OUTPUT_LABEL_MAX];
-	char text[MG_OUTPUT_LABEL_MAX + 8];
+	char text[MG_OUTPUT_LABEL_MAX + sizeof(key->label) + 4];
 	int room = COLS - 2 - 26 - 2; /* what the title leaves free */
 
 	if (room < 8 ||
 	    (u->page ? mg_input_label(u->mixer, label, sizeof(label))
 		     : mg_output_label(u->mixer, label, sizeof(label))))
 		return;
-	snprintf(text, sizeof(text), "[o] %s", label);
+	/* the keys that change it, when there are any */
+	if (key->count)
+		snprintf(text, sizeof(text), "[%s] %s", key->label, label);
+	else
+		snprintf(text, sizeof(text), "%s", label);
 	paint(ctui_attr(CTUI_PAIR_MUTED, false));
 	mvaddnstr(TITLE_ROW, COLS - 2 - room, text, room);
 	body();
@@ -412,7 +418,8 @@ static void draw(ui_state *u, const page_list *list, double dt)
 
 	erase();
 	if (LINES < MIN_ROWS || COLS < MIN_COLS) {
-		mvaddstr(0, 0, "Resize to 44x12; q quits");
+		mvprintw(0, 0, "Resize to 44x12; %s quits",
+			 u->settings->bindings[MG_ACT_QUIT].label);
 		return;
 	}
 	header(u->page);
@@ -439,43 +446,66 @@ static void toggle_checkbox(ui_state *u, const page_list *list, size_t sel)
 		 rc < 0 ? mg_error(rc) : "");
 }
 
+/* Notes the failure of a change, or forgets the last one. */
+static void note(ui_state *u, int rc)
+{
+	snprintf(u->notice, sizeof(u->notice), "%s",
+		 rc < 0 ? mg_error(rc) : "");
+}
+
 /* Returns false when the user quits. */
 static bool handle_key(ui_state *u, const page_list *list, int key)
 {
 	size_t *sel = &u->selected[u->page];
 
-	if (key == 'q')
+	switch (mg_config_action(u->settings, key)) {
+	case MG_ACT_QUIT:
 		return false;
-	if (key == '1')
+	case MG_ACT_OUTPUT_PAGE:
 		u->page = 0;
-	if (key == '2')
+		break;
+	case MG_ACT_INPUT_PAGE:
 		u->page = 1;
-	if (key == '\t')
+		break;
+	case MG_ACT_SWITCH_PAGE:
 		u->page = !u->page;
-	if (key == KEY_UP && *sel)
-		(*sel)--;
-	if (key == KEY_DOWN && *sel + 1 < list->count)
-		(*sel)++;
-	if (key == 12)
+		break;
+	case MG_ACT_UP:
+		if (*sel)
+			(*sel)--;
+		break;
+	case MG_ACT_DOWN:
+		if (*sel + 1 < list->count)
+			(*sel)++;
+		break;
+	case MG_ACT_REDRAW:
 		clearok(stdscr, TRUE);
-	if (key == 'o') {
-		int rc = u->page ? mg_input_next(u->mixer)
-				 : mg_output_next(u->mixer);
-
-		snprintf(u->notice, sizeof(u->notice), "%s",
-			 rc < 0 ? mg_error(rc) : "");
-	}
-	if (key == ' ' && list->count)
-		toggle_checkbox(u, list, *sel);
-	if (list->count && (key == 'm' || key == '+' || key == '-' ||
-			    key == KEY_LEFT || key == KEY_RIGHT)) {
-		int delta = (key == '+' || key == KEY_RIGHT) ? VOLUME_STEP
-							     : -VOLUME_STEP;
-		int rc =
-		    mg_change(u->mixer, list->indices[*sel], delta, key == 'm');
-
-		snprintf(u->notice, sizeof(u->notice), "%s",
-			 rc < 0 ? mg_error(rc) : "");
+		break;
+	case MG_ACT_DEVICE:
+		note(u, u->page ? mg_input_next(u->mixer)
+				: mg_output_next(u->mixer));
+		break;
+	case MG_ACT_CHECKBOX:
+		if (list->count)
+			toggle_checkbox(u, list, *sel);
+		break;
+	case MG_ACT_VOLUME_UP:
+		if (list->count)
+			note(u, mg_change(u->mixer, list->indices[*sel],
+					  VOLUME_STEP, false));
+		break;
+	case MG_ACT_VOLUME_DOWN:
+		if (list->count)
+			note(u, mg_change(u->mixer, list->indices[*sel],
+					  -VOLUME_STEP, false));
+		break;
+	case MG_ACT_MUTE:
+		if (list->count)
+			note(u,
+			     mg_change(u->mixer, list->indices[*sel], 0, true));
+		break;
+	case MG_ACT_COUNT:
+		break;
 	}
 	return true;
 }
@@ -483,7 +513,11 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 int mg_ui(mg_mixer *m, const char *card, bool demo,
 	  const mg_meter_config *config, mg_config *settings)
 {
-	ui_state u = {.mixer = m, .card = card, .demo = demo, .notice = ""};
+	ui_state u = {.mixer = m,
+		      .settings = settings,
+		      .card = card,
+		      .demo = demo,
+		      .notice = ""};
 
 	u.meter = mg_meter_open(config);
 	if (!u.meter) {
