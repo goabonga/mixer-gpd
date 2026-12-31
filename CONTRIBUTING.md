@@ -11,8 +11,8 @@ its terms.
 
 ## Development setup
 
-You need a C17 compiler (gcc or clang), `make`, `pkg-config`, the `alsa-lib` and
-`ncurses` headers, [ctui](https://github.com/goabonga/ctui) (installed, or checked out
+You need a C17 and a C++11 compiler (gcc and g++, or clang and clang++), `make`,
+`pkg-config`, the `alsa-lib`, `ncurses`, `json-c` and `toml11` headers, [ctui](https://github.com/goabonga/ctui) (installed, or checked out
 next to this repository in `../ctui`; `make CTUI_DIR=path` always uses that
 checkout), Python 3, `clang-format` and `clang-tidy`.
 
