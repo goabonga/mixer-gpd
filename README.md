@@ -266,9 +266,12 @@ While [bluetooth-gpd](https://github.com/goabonga/bluetooth-gpd) reports an audi
 device that is ready or playing, the daemon plays the mix on `--bluetooth-device`
 (default `bluetooth_out`, which that project defines) instead of the card, and goes
 back to the card when the device goes, without stopping the applications. A device
-that is still connecting does not count. `bluetooth_out` plays on the device
-connected last; to pick one, define a PCM with its address as bluetooth-gpd shows
-and give it to `--bluetooth-device`. A Bluetooth PCM that cannot be opened leaves
+that is still connecting does not count. With several devices, it is the one that got
+ready last (the first one listed when they were there before the daemon), opened by its
+address, and it stays the same for as long as something plays there; a PCM given to
+`--bluetooth-device` is always the one opened. The applications go on where they are
+until the new output is open, which takes a headset a second or two. A Bluetooth PCM
+that cannot be opened, or that takes no more audio for two seconds, leaves
 the sound on the card for five seconds before it is tried again. `--no-bluetooth`
 never looks at the devices. The volumes of the applications and the release of the
 output two seconds after the last stream do not change. The daemon logs `Output: PCM`
@@ -298,7 +301,8 @@ Nothing else may record from the codec while the daemon holds it.
 `make test` exercises the daemon, the plugin loaded by ALSA, the client and the
 units with a sound card replaced by the `null` PCM, and the switching to Bluetooth, the
 choice of the output and of the microphone (files as microphones) against a fake
-`bluetooth-daemon`; the routing, the sound on the Pocket itself and
+`bluetooth-daemon`; `tests/stub_pcm.c` stands for outputs and microphones that are slow
+to open, stuck or failing, and records what they play; the routing, the sound on the Pocket itself and
 real headsets are not covered by it.
 
 ## Card state
