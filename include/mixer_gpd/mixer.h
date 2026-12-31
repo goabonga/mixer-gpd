@@ -67,6 +67,18 @@ int mg_output_next(mg_mixer *mixer);
 int mg_output_set(mg_mixer *mixer, const char *what);
 
 /*
+ * The output of an application, an MG_APP control: "Default" (where the daemon
+ * plays), "Card" or the name of a Bluetooth device, with " (on Card)" while the
+ * card stands in for it. -ENOTSUP for another control, or when the daemon is
+ * of a version that does not know the outputs of the applications.
+ */
+int mg_app_output_label(const mg_mixer *mixer, size_t index, char *buffer,
+			size_t size);
+
+/* By name: "default", "card", or a Bluetooth device as for mg_output_set. */
+int mg_app_output_set(mg_mixer *mixer, size_t index, const char *what);
+
+/*
  * Which microphone the daemon records: "Card" or the name of a Bluetooth
  * device. -ENOTCONN when the daemon is not running.
  */

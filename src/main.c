@@ -39,6 +39,9 @@ static void usage(FILE *f)
 	      "--get-output prints where mixer-daemon plays; --set-output "
 	      "auto|card|DEVICE chooses it (a Bluetooth device by name or "
 	      "address).\n"
+	      "--app NAME with --get-output or --set-output is for one "
+	      "application of --list: default|card|DEVICE, default being "
+	      "where the others play.\n"
 	      "--get-input prints the microphone it records; --set-input "
 	      "card|DEVICE chooses it.\n"
 	      "--dump-config prints the default configuration file of the "
@@ -156,6 +159,7 @@ typedef struct {
 	const char *set;
 	const char *action;
 	const char *set_output;
+	const char *app;
 	const char *set_input;
 	bool get_output;
 	bool get_input;
@@ -185,6 +189,7 @@ static int parse_options(int argc, char **argv, options *o)
 	    {"set", required_argument, NULL, 's'},
 	    {"get-output", no_argument, NULL, 'G'},
 	    {"set-output", required_argument, NULL, 'S'},
+	    {"app", required_argument, NULL, 'A'},
 	    {"get-input", no_argument, NULL, 'I'},
 	    {"set-input", required_argument, NULL, 'N'},
 	    {"store", required_argument, NULL, 't'},
@@ -241,6 +246,9 @@ static int parse_options(int argc, char **argv, options *o)
 		case 'S':
 			o->set_output = optarg;
 			break;
+		case 'A':
+			o->app = optarg;
+			break;
 		case 'I':
 			o->get_input = true;
 			break;
@@ -266,6 +274,10 @@ static int parse_options(int argc, char **argv, options *o)
 			fputs("Invalid arguments; use --help\n", stderr);
 			return 2;
 		}
+	}
+	if (o->app && !o->get_output && !o->set_output) {
+		fputs("--app needs --get-output or --set-output\n", stderr);
+		return 2;
 	}
 	if (optind < argc) {
 		fputs("Invalid arguments; use --help\n", stderr);
@@ -370,6 +382,33 @@ static int run_output(mg_mixer *m, const char *what)
 	return 0;
 }
 
+/* The same for one application. */
+static int run_app_output(mg_mixer *m, const char *app, const char *what)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+	mg_control c;
+	long i;
+	int rc = mg_refresh(m);
+
+	if (rc >= 0) {
+		i = find_control(m, app, &c);
+		if (i < 0)
+			return 1;
+		if (what)
+			rc = mg_app_output_set(m, (size_t)i, what);
+		if (rc >= 0)
+			rc = mg_app_output_label(m, (size_t)i, label,
+						 sizeof(label));
+	}
+	if (rc < 0) {
+		fprintf(stderr, "Cannot %s the output of %s: %s\n",
+			what ? "choose" : "read", app, mg_error(rc));
+		return 1;
+	}
+	puts(label);
+	return 0;
+}
+
 /* Chooses (when what is given) and prints the microphone the daemon records. */
 static int run_input(mg_mixer *m, const char *what)
 {
@@ -453,6 +492,8 @@ static int run(options *o, const set_action *a)
 		if (i >= 0)
 			print_control(&c);
 		rc = i >= 0 ? 0 : 1;
+	} else if (o->app) {
+		rc = run_app_output(m, o->app, o->set_output);
 	} else if (o->get_output || o->set_output) {
 		rc = run_output(m, o->set_output);
 	} else if (o->get_input || o->set_input) {
