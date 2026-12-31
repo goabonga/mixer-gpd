@@ -51,13 +51,15 @@ static void usage(FILE *f)
 
 /*
  * Index of the control called name, copied to out; -1 after saying why. The
- * name "Bluetooth" alone is the first Bluetooth device.
+ * name "Bluetooth" alone is the first Bluetooth device. The daemon is only
+ * asked for its applications when nothing else has that name.
  */
 static long find_control(mg_mixer *m, const char *name, mg_control *out)
 {
 	static const char prefix[] = "Bluetooth ";
 	bool alias = !strcmp(name, "Bluetooth");
 	long first = -1;
+	size_t known = mg_count(m);
 
 	for (size_t i = 0; i < mg_count(m); i++) {
 		int r = mg_read(m, i, out);
@@ -71,6 +73,8 @@ static long find_control(mg_mixer *m, const char *name, mg_control *out)
 		if (alias && first < 0 &&
 		    !strncmp(out->name, prefix, sizeof(prefix) - 1))
 			first = (long)i;
+		if (i + 1 == known && first < 0)
+			mg_refresh(m);
 	}
 	if (first >= 0 && mg_read(m, (size_t)first, out) == 0)
 		return first;
@@ -305,6 +309,7 @@ static int run_restore(const options *o)
 
 static int run_list(mg_mixer *m)
 {
+	mg_refresh(m); /* the applications of the daemon */
 	for (size_t i = 0; i < mg_count(m); i++) {
 		mg_control c;
 		int rc = mg_read(m, i, &c);
