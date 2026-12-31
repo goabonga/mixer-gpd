@@ -23,6 +23,8 @@
 #define FRAMES_MIN 256u
 #define FRAMES_MAX 65536u
 #define BLOCK_MAX 4096u
+#define SAVED_HEADER "# mixer-daemon choices 1"
+#define SAVED_LINE_MAX 256
 
 typedef struct {
 	int fd; /* < 0: free slot */
@@ -73,6 +75,7 @@ struct mg_server {
 	char output_addr[MG_PROTO_ADDR_MAX];
 	int input_mode;
 	char input_addr[MG_PROTO_ADDR_MAX];
+	bool unsaved; /* something mg_server_save() writes has changed */
 };
 
 static bool live_player(const client *c)
@@ -80,15 +83,28 @@ static bool live_player(const client *c)
 	return c->fd >= 0 && c->player;
 }
 
+static remembered *recall(mg_server *s, const char *id)
+{
+	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++)
+		if (s->memory[i].used && strcmp(s->memory[i].id, id) == 0)
+			return &s->memory[i];
+	return NULL;
+}
+
+/* A player nobody touched takes the place of none that was. */
 static void remember(mg_server *s, const client *c)
 {
-	remembered *slot = NULL;
+	remembered *slot = recall(s, c->id);
 
-	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++)
-		if (s->memory[i].used && strcmp(s->memory[i].id, c->id) == 0)
-			slot = &s->memory[i];
+	if (slot ? slot->percent == c->percent && slot->muted == c->muted &&
+		       slot->mode == c->mode &&
+		       strcmp(slot->address, c->address) == 0
+		 : c->percent == 100 && !c->muted &&
+		       c->mode == MG_OUTPUT_DEFAULT)
+		return;
 	if (!slot)
 		slot = &s->memory[s->next_memory++ % MG_PROTO_CLIENTS_MAX];
+	s->unsaved = true;
 	slot->used = true;
 	snprintf(slot->id, sizeof(slot->id), "%s", c->id);
 	slot->percent = c->percent;
@@ -232,6 +248,7 @@ static void play(mg_server *s, client *c, const mg_msg *request)
 {
 	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_ACCEPT};
 	uint32_t frames = request->u.play.frames;
+	const remembered *known;
 	int memory;
 
 	if (c->player || count_players(s) >= MG_PROTO_CLIENTS_MAX) {
@@ -252,13 +269,12 @@ static void play(mg_server *s, client *c, const mg_msg *request)
 	c->percent = 100;
 	c->muted = false;
 	c->mode = MG_OUTPUT_DEFAULT;
-	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++) {
-		if (!s->memory[i].used || strcmp(s->memory[i].id, c->id) != 0)
-			continue;
-		c->percent = s->memory[i].percent;
-		c->muted = s->memory[i].muted;
-		c->mode = s->memory[i].mode;
-		memcpy(c->address, s->memory[i].address, sizeof(c->address));
+	known = recall(s, c->id);
+	if (known) {
+		c->percent = known->percent;
+		c->muted = known->muted;
+		c->mode = known->mode;
+		memcpy(c->address, known->address, sizeof(c->address));
 	}
 	c->gain = c->muted ? 0 : mg_gain_from_percent(c->percent);
 	pthread_mutex_lock(&s->lock);
@@ -458,6 +474,7 @@ static void choose_output(mg_server *s, client *c, const mg_msg *request)
 		reply.type = MG_MSG_REFUSE;
 		reply.u.refuse.error = EINVAL;
 	} else {
+		s->unsaved = true;
 		s->output_mode = mode;
 		memset(s->output_addr, 0, sizeof(s->output_addr));
 		if (mode == MG_OUTPUT_DEVICE)
@@ -478,6 +495,7 @@ static void choose_input(mg_server *s, client *c, const mg_msg *request)
 		reply.type = MG_MSG_REFUSE;
 		reply.u.refuse.error = EINVAL;
 	} else {
+		s->unsaved = true;
 		s->input_mode = mode;
 		memset(s->input_addr, 0, sizeof(s->input_addr));
 		if (mode == MG_INPUT_DEVICE)
@@ -737,4 +755,147 @@ void mg_server_capture_feed(mg_server *s, const int16_t *frames, uint32_t count)
 		mg_proto_send(c->fd, &tick, -1);
 	}
 	pthread_mutex_unlock(&s->lock);
+}
+
+bool mg_server_unsaved(const mg_server *s)
+{
+	return s->unsaved;
+}
+
+/* A place as a word of the file: the address of a device, or the name. */
+static const char *place_word(const char *name, bool device,
+			      const char *address)
+{
+	return device ? address : name;
+}
+
+static void write_choices(const mg_server *s, FILE *out)
+{
+	fprintf(out, SAVED_HEADER "\noutput\t%s\ninput\t%s\n",
+		place_word(s->output_mode == MG_OUTPUT_CARD ? "card" : "auto",
+			   s->output_mode == MG_OUTPUT_DEVICE, s->output_addr),
+		place_word("card", s->input_mode == MG_INPUT_DEVICE,
+			   s->input_addr));
+	/* the oldest first, which is the first one replaced */
+	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++) {
+		const remembered *app =
+		    &s->memory[(s->next_memory + i) % MG_PROTO_CLIENTS_MAX];
+
+		/* the name is last: it is the only word that can hold a tab */
+		if (app->used)
+			fprintf(out, "app\t%d\t%s\t%s\t%s\n", app->percent,
+				app->muted ? "muted" : "on",
+				place_word(app->mode == MG_OUTPUT_CARD
+					       ? "card"
+					       : "default",
+					   app->mode == MG_OUTPUT_DEVICE,
+					   app->address),
+				app->id);
+	}
+}
+
+int mg_server_save(mg_server *s, const char *path)
+{
+	char temporary[4096];
+	FILE *out;
+	int rc = 0;
+
+	s->unsaved = false;
+	if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >=
+	    (int)sizeof(temporary))
+		return -ENAMETOOLONG;
+	out = fopen(temporary, "we");
+	if (!out)
+		return -errno;
+	write_choices(s, out);
+	if (fflush(out) || fsync(fileno(out)))
+		rc = -errno;
+	if (fclose(out) && rc == 0)
+		rc = -errno;
+	if (rc == 0 && rename(temporary, path))
+		rc = -errno;
+	if (rc < 0)
+		unlink(temporary);
+	return rc;
+}
+
+/* Reads the word of a place: name gives named, an address gives device. */
+static bool read_place(const char *word, const char *name, int named,
+		       int device, int *mode, char address[MG_PROTO_ADDR_MAX])
+{
+	if (strcmp(word, name) == 0) {
+		*mode = named;
+		return true;
+	}
+	if (!address_valid(word))
+		return false;
+	*mode = device;
+	memcpy(address, word, MG_PROTO_ADDR_MAX);
+	return true;
+}
+
+/* An application: its volume, its switch, its output and its name. */
+static void read_app(mg_server *s, char *text)
+{
+	const char *percent = strsep(&text, "\t");
+	const char *state = strsep(&text, "\t");
+	const char *place = strsep(&text, "\t");
+	remembered app = {.used = true};
+	char *end;
+	long value = strtol(percent, &end, 10);
+
+	if (!text || !*text || strlen(text) >= sizeof(app.id) ||
+	    end == percent || *end || value < 0 || value > 100 ||
+	    recall(s, text) || s->next_memory >= MG_PROTO_CLIENTS_MAX)
+		return;
+	app.percent = (int)value;
+	app.muted = strcmp(state, "muted") == 0;
+	if (!app.muted && strcmp(state, "on") != 0)
+		return;
+	if (!read_place(place, "default", MG_OUTPUT_DEFAULT, MG_OUTPUT_DEVICE,
+			&app.mode, app.address) &&
+	    !read_place(place, "card", MG_OUTPUT_CARD, MG_OUTPUT_DEVICE,
+			&app.mode, app.address))
+		return;
+	snprintf(app.id, sizeof(app.id), "%s", text);
+	s->memory[s->next_memory++] = app;
+}
+
+int mg_server_load(mg_server *s, const char *path)
+{
+	char line[SAVED_LINE_MAX];
+	FILE *in = fopen(path, "re");
+
+	if (!in)
+		return errno == ENOENT ? 0 : -errno;
+	if (!fgets(line, sizeof(line), in) ||
+	    strcmp(line, SAVED_HEADER "\n") != 0) {
+		fclose(in);
+		return -EINVAL;
+	}
+	while (fgets(line, sizeof(line), in)) {
+		char *rest = line;
+		char *end = strchr(line, '\n');
+		const char *what;
+
+		if (end)
+			*end = '\0';
+		what = strsep(&rest, "\t");
+		if (!rest)
+			continue;
+		if (strcmp(what, "app") == 0)
+			read_app(s, rest);
+		else if (strcmp(what, "input") == 0)
+			read_place(rest, "card", MG_INPUT_CARD, MG_INPUT_DEVICE,
+				   &s->input_mode, s->input_addr);
+		else if (strcmp(what, "output") == 0 &&
+			 !read_place(rest, "auto", MG_OUTPUT_AUTO,
+				     MG_OUTPUT_DEVICE, &s->output_mode,
+				     s->output_addr))
+			read_place(rest, "card", MG_OUTPUT_CARD,
+				   MG_OUTPUT_DEVICE, &s->output_mode,
+				   s->output_addr);
+	}
+	fclose(in);
+	return 0;
 }

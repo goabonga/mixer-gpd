@@ -25,6 +25,19 @@ typedef struct mg_server mg_server;
 mg_server *mg_server_create(int listen_fd);
 void mg_server_destroy(mg_server *server);
 
+/*
+ * The choices of the controllers in a file: the output, the microphone, and the
+ * volume, mute and output of the applications. Loading comes before the first
+ * service; no file is not an error, and a line that means nothing is skipped.
+ * Saving replaces the file whole. Both return 0 or -errno, -EINVAL for a file
+ * that is something else.
+ */
+int mg_server_load(mg_server *server, const char *path);
+int mg_server_save(mg_server *server, const char *path);
+
+/* Whether a choice changed since the last save, even one that failed. */
+bool mg_server_unsaved(const mg_server *server);
+
 /* Handles pending connections and messages without blocking. */
 void mg_server_service(mg_server *server);
 

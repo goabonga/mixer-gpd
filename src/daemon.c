@@ -31,6 +31,7 @@
 #define TICK_MS 50	  /* with an application connected */
 #define IDLE_TICK_MS 1000 /* without */
 #define SHUTDOWN_SECONDS 2
+#define SAVE_SECONDS 2 /* at least, between two writes of the choices */
 
 static volatile sig_atomic_t stopping;
 static int wake = -1; /* an eventfd: there is something to look at */
@@ -87,6 +88,7 @@ static void usage(FILE *f)
 	    "[--bluetooth-input-address-pcm NAME]\n"
 	    "                [--no-bluetooth] [--socket PATH] "
 	    "[--period FRAMES]\n"
+	    "                [--state FILE]\n"
 	    "Mixes the players of the mixer ALSA plugin into the sound "
 	    "card, with a volume\n"
 	    "and mute per player. Started by mixer-daemon.socket (systemd "
@@ -109,7 +111,10 @@ static void usage(FILE *f)
 	    "of a device, opened as NAME:\"AA:BB:CC:DD:EE:FF\" with NAME "
 	    "from\n"
 	    "--bluetooth-input-address-pcm (default " BLUETOOTH_INPUT_BY_ADDRESS
-	    ").\n",
+	    ").\n"
+	    "What the controllers choose is kept in --state FILE; without it, "
+	    "until the\n"
+	    "daemon stops.\n",
 	    f);
 }
 
@@ -128,14 +133,24 @@ static void wait_for_clients(mg_server *server, int timeout_ms)
 		eventfd_read(wake, &count);
 }
 
+static void save(mg_server *server, const char *state)
+{
+	int rc = mg_server_save(server, state);
+
+	if (rc < 0)
+		fprintf(stderr, "Cannot write %s: %s\n", state, strerror(-rc));
+}
+
 /*
  * This thread answers the applications and the controllers and decides; the
  * outputs and the microphone are played and recorded by threads of their own,
  * so that ALSA never makes it wait.
  */
 static void run(mg_server *server, mg_bt *bt, mg_outputs *outputs,
-		mg_microphone *mic)
+		mg_microphone *mic, const char *state)
 {
+	double saved = seconds() - SAVE_SECONDS;
+
 	while (!stopping) {
 		mg_server_player player;
 		double now = seconds();
@@ -146,6 +161,12 @@ static void run(mg_server *server, mg_bt *bt, mg_outputs *outputs,
 		mg_server_service(server);
 		mg_microphone_service(mic, now);
 		mg_outputs_service(outputs, now);
+		/* a volume key that repeats is not written each time */
+		if (state && mg_server_unsaved(server) &&
+		    now - saved >= SAVE_SECONDS) {
+			save(server, state);
+			saved = now;
+		}
 		/* applications start and stop without a message */
 		busy = mg_server_players(server, &player, 1) > 0 ||
 		       mg_server_capturing(server) > 0;
@@ -186,6 +207,7 @@ int main(int argc, char **argv)
 	bool bluetooth = true;
 	char path[256];
 	const char *socket_path = mg_proto_path(path, sizeof(path));
+	const char *state = NULL;
 	unsigned int period = 480;
 	struct sigaction action = {.sa_handler = stop};
 	mg_server *server;
@@ -216,6 +238,8 @@ int main(int argc, char **argv)
 			bluetooth = false;
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc)
 			socket_path = argv[++i];
+		else if (!strcmp(argv[i], "--state") && i + 1 < argc)
+			state = argv[++i];
 		else if (!strcmp(argv[i], "--period") && i + 1 < argc)
 			period = (unsigned int)number(argv[++i]);
 		else {
@@ -241,6 +265,16 @@ int main(int argc, char **argv)
 	wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 	if (!server || wake < 0)
 		return 1;
+	if (state) {
+		int rc = mg_server_load(server, state);
+
+		if (rc < 0) {
+			fprintf(stderr,
+				"Cannot read %s: %s; leaving it as it is\n",
+				state, strerror(-rc));
+			state = NULL;
+		}
+	}
 	bt = bluetooth ? mg_bt_create(NULL) : NULL;
 	output.any_device = !strcmp(output.bluetooth, BLUETOOTH_DEFAULT);
 	output.period = input.period = period;
@@ -252,7 +286,9 @@ int main(int argc, char **argv)
 	sigaction(SIGINT, &action, NULL);
 	sigaction(SIGTERM, &action, NULL);
 	signal(SIGPIPE, SIG_IGN);
-	run(server, bt, outputs, mic);
+	run(server, bt, outputs, mic, state);
+	if (state && mg_server_unsaved(server))
+		save(server, state);
 	if (!end_threads(outputs, mic)) {
 		fputs("A PCM does not close: leaving it\n", stderr);
 		_exit(0);
