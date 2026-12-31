@@ -9,6 +9,7 @@
 #include <ctui/theme.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 typedef struct {
 	ctui_palette palette;
@@ -29,5 +30,8 @@ bool mg_config_load(mg_config *config, char *error, size_t cap);
 
 /* Installs the palette and the colours; call after initscr(). */
 void mg_config_apply(mg_config *config);
+
+/* Writes the default configuration as TOML. */
+void mg_config_dump(FILE *out);
 
 #endif /* MIXER_GPD_CONFIG_H */

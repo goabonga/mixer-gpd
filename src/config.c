@@ -324,3 +324,19 @@ void mg_config_apply(mg_config *c)
 		    c->background);
 	bkgd((chtype)' ' | (chtype)c->style.attr[CTUI_PAIR_BODY]);
 }
+
+void mg_config_dump(FILE *out)
+{
+	mg_config c;
+
+	mg_config_default(&c);
+	fputs("# mixer-gpd configuration; unspecified values retain their "
+	      "defaults.\n",
+	      out);
+	fputs("\n# xterm-256 indexes (-1 = terminal default), names or #RRGGBB "
+	      "strings\n[theme]\n",
+	      out);
+	for (size_t i = 0; i < COUNT(colors); i++)
+		fprintf(out, "%s = %d\n", colors[i].name,
+			*(const int *)((const char *)&c + colors[i].offset));
+}
