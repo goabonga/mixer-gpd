@@ -72,6 +72,8 @@ list.
 | Ctrl-L | redraw |
 | q | quit |
 
+These are the default keys; the [configuration](#configuration) changes them.
+
 The header shows a speaker icon and the two pages. The status bar shows `mixer-gpd`
 and its version on the left (yellow in the demo, red after a failure, followed by the
 failure message) and the card on the right. Starting the interface changes no
@@ -106,6 +108,37 @@ mixer --check-config                                    # validate the file
 and fails with the reason when the file is invalid.
 [examples/config.toml](examples/config.toml) lists every setting with its default
 value.
+
+`[keybindings]` binds each action to a shortcut or to a list of up to four:
+
+| Action | Default | What it does |
+| --- | --- | --- |
+| `quit` | `q` | quit |
+| `output_page` | `1` | show the Output page |
+| `input_page` | `2` | show the Input page |
+| `switch_page` | `Tab` | switch pages |
+| `up` | `Up` | choose the previous control |
+| `down` | `Down` | choose the next control |
+| `volume_up` | `+`, `Right` | volume up 5 % |
+| `volume_down` | `-`, `Left` | volume down 5 % |
+| `mute` | `m` | mute or unmute |
+| `device` | `o` | choose where the daemon plays, or the microphone it records |
+| `checkbox` | `Space` | flip the *Ext Spk* checkbox |
+| `redraw` | `Ctrl+L` | redraw |
+
+A shortcut is a printable character (`q`, `+`), `Ctrl+A` to `Ctrl+Z`, `F1` to
+`F24`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`,
+`Enter`, `Tab`, `Space`, `Backspace` or `Delete`. An empty list disables an
+action, except `quit`; a key cannot be bound to two actions. The terminal keeps
+`Ctrl+C` (which quits), `Ctrl+Z`, `Ctrl+S` and `Ctrl+Q` for itself. The keys of
+`device` are the ones shown in brackets at the right of the title of a page.
+
+```toml
+[keybindings]
+quit = ["q", "x"]
+volume_up = ["+", "Right", "k"]
+checkbox = []
+```
 
 `[theme]` sets the colours (`foreground`, `background`, `bar`, `dark`, `soft`,
 `inactive`, `text`, `green`, `red`, `yellow`, `info`, `green_bright`,
