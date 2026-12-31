@@ -41,6 +41,8 @@ static void usage(FILE *f)
 	      "address).\n"
 	      "--get-input prints the microphone it records; --set-input "
 	      "card|DEVICE chooses it.\n"
+	      "--dump-config prints the default configuration file of the "
+	      "interface; --check-config validates the one in place.\n"
 	      "1 output; 2 input; Tab switches; up/down select; +/- volume; "
 	      "m mute; o output or input; q quit.\n",
 	      f);
@@ -157,6 +159,8 @@ typedef struct {
 	bool demo;
 	bool list;
 	bool audio_info;
+	bool dump_config;
+	bool check_config;
 	mg_meter_config meter;
 } options;
 
@@ -181,6 +185,8 @@ static int parse_options(int argc, char **argv, options *o)
 	    {"store", required_argument, NULL, 't'},
 	    {"restore", required_argument, NULL, 'r'},
 	    {"audio-info", no_argument, NULL, 'a'},
+	    {"dump-config", no_argument, NULL, 'D'},
+	    {"check-config", no_argument, NULL, 'C'},
 	    {NULL, 0, NULL, 0},
 	};
 	int c;
@@ -244,6 +250,12 @@ static int parse_options(int argc, char **argv, options *o)
 			break;
 		case 'a':
 			o->audio_info = true;
+			break;
+		case 'D':
+			o->dump_config = true;
+			break;
+		case 'C':
+			o->check_config = true;
 			break;
 		default:
 			fputs("Invalid arguments; use --help\n", stderr);
@@ -387,6 +399,21 @@ static void choose_input(options *o, char *buffer, size_t size)
 	}
 }
 
+/* Says whether the configuration file in place is valid, and which it is. */
+static int run_check_config(void)
+{
+	static mg_config config;
+	char error[512];
+
+	if (!mg_config_load(&config, error, sizeof(error))) {
+		fprintf(stderr, "Invalid configuration: %s\n", error);
+		return 1;
+	}
+	printf("Configuration valid: %s\n",
+	       config.path[0] ? config.path : "defaults");
+	return 0;
+}
+
 /* The interface, with the colours of the configuration file. */
 static int run_interface(mg_mixer *m, const options *o)
 {
@@ -456,6 +483,12 @@ int main(int argc, char **argv)
 		    o.action);
 		return 2;
 	}
+	if (o.dump_config) {
+		mg_config_dump(stdout);
+		return 0;
+	}
+	if (o.check_config)
+		return run_check_config();
 	if (o.store && o.restore) {
 		fputs("Choose --store or --restore\n", stderr);
 		return 2;
