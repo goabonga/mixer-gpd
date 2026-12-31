@@ -72,26 +72,26 @@ static void header(int page)
 	body();
 }
 
-/* The status bar: the program and its version on the left, tinted by the mode
- * (yellow for the demo, red after a failure), then the last failure if any;
- * the card on the right. */
+/* The status bar: the program on the left, tinted by the mode (yellow for the
+ * demo, red after a failure), then the last failure if any; the card, then the
+ * version, on the right. */
 static void footer(const char *card, bool demo, bool failed, const char *notice)
 {
 	char label[110];
-	ctui_segment left[3];
-	ctui_segment right[1];
-	size_t count = 2;
+	ctui_segment left[2];
+	ctui_segment right[2];
+	size_t count = 1;
 
 	snprintf(label, sizeof(label), "%s%.90s", demo ? "demo " : "", card);
 	left[0] = (ctui_segment){
 	    "mixer-gpd",
 	    failed ? CTUI_TONE_BAD : (demo ? CTUI_TONE_BUSY : CTUI_TONE_OK),
 	    true};
-	left[1] = (ctui_segment){"v" MIXER_VERSION, CTUI_TONE_BAR, false};
 	if (*notice)
 		left[count++] = (ctui_segment){notice, CTUI_TONE_BAD, false};
 	right[0] = (ctui_segment){label, CTUI_TONE_BAR, false};
-	ctui_statusbar_draw(LINES - 1, left, count, right, 1);
+	right[1] = (ctui_segment){MIXER_VERSION, CTUI_TONE_DARK, false};
+	ctui_statusbar_draw(LINES - 1, left, count, right, 2);
 	body();
 }
 
