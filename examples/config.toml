@@ -1,5 +1,6 @@
 # mixer-gpd configuration; unspecified values retain their defaults.
 [keybindings]
+help = ["F1", "?"]
 quit = ["q"]
 output_page = ["1"]
 input_page = ["2"]

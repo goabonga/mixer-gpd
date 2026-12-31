@@ -3,6 +3,7 @@
 
 #include "mixer_gpd/ui.h"
 
+#include "mixer_gpd/help.h"
 #include "mixer_gpd/version.h"
 
 #include <ctui/ctui.h>
@@ -17,6 +18,7 @@
 #define MIN_ROWS 12
 #define MIN_COLS 44
 #define FRAME_MS 100
+#define ESCAPE_MS 25 /* how long Esc waits for the rest of a sequence */
 #define VOLUME_STEP 5
 #define CONTROLS_MAX 32
 #define BAR_MAX 64
@@ -209,6 +211,7 @@ static void collect(mg_mixer *m, int page, page_list *list, char *notice,
 typedef struct {
 	mg_mixer *mixer;
 	const mg_config *settings;
+	mg_help help;
 	const char *card;
 	bool demo;
 	mg_meter *meter;
@@ -420,6 +423,7 @@ static void draw(ui_state *u, const page_list *list, double dt)
 	if (LINES < MIN_ROWS || COLS < MIN_COLS) {
 		mvprintw(0, 0, "Resize to 44x12; %s quits",
 			 u->settings->bindings[MG_ACT_QUIT].label);
+		mg_help_draw(&u->help);
 		return;
 	}
 	header(u->page);
@@ -430,6 +434,7 @@ static void draw(ui_state *u, const page_list *list, double dt)
 	draw_signals(u, dt);
 	draw_controls(u, list, sel);
 	footer(u->card, u->demo, u->result != 0, u->notice);
+	mg_help_draw(&u->help);
 }
 
 /* Space flips the checkbox held by the frame of the selected control. */
@@ -459,6 +464,9 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 	size_t *sel = &u->selected[u->page];
 
 	switch (mg_config_action(u->settings, key)) {
+	case MG_ACT_HELP:
+		mg_help_open(&u->help);
+		break;
 	case MG_ACT_QUIT:
 		return false;
 	case MG_ACT_OUTPUT_PAGE:
@@ -510,6 +518,31 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 	return true;
 }
 
+/* The mouse only serves the shortcuts dialog. */
+static void handle_mouse(ui_state *u)
+{
+	MEVENT event;
+
+	/* one KEY_MOUSE can stand for several queued events */
+	while (getmouse(&event) == OK)
+		mg_help_mouse(&u->help, event.y, event.x, event.bstate, LINES,
+			      COLS);
+}
+
+/* Returns false when the user quits; the open dialog takes the keys. */
+static bool handle_input(ui_state *u, const page_list *list, int key)
+{
+	if (key == KEY_MOUSE) {
+		handle_mouse(u);
+		return true;
+	}
+	if (u->help.open) {
+		mg_help_key(&u->help, key, LINES, COLS);
+		return true;
+	}
+	return handle_key(u, list, key);
+}
+
 int mg_ui(mg_mixer *m, const char *card, bool demo,
 	  const mg_meter_config *config, mg_config *settings)
 {
@@ -533,7 +566,11 @@ int mg_ui(mg_mixer *m, const char *card, bool demo,
 	keypad(stdscr, TRUE);
 	curs_set(0);
 	timeout(FRAME_MS);
+	set_escdelay(ESCAPE_MS);
+	mouseinterval(0);
+	mousemask(ALL_MOUSE_EVENTS, NULL);
 	mg_config_apply(settings);
+	mg_help_bind(settings);
 	ctui_meter_init(&u.in_meter, false);
 	ctui_meter_init(&u.out_meter, false);
 	u.last_frame = seconds();
@@ -555,9 +592,10 @@ int mg_ui(mg_mixer *m, const char *card, bool demo,
 		ctui_style_end();
 		u.last_frame = now;
 		refresh();
-		if (u.result || !handle_key(&u, &list, getch()))
+		if (u.result || !handle_input(&u, &list, getch()))
 			break;
 	}
+	mg_help_bind(NULL);
 	endwin();
 	mg_meter_close(u.meter);
 	return u.result;

@@ -15,6 +15,7 @@
 
 /* What a key of the interface does. */
 typedef enum {
+	MG_ACT_HELP,
 	MG_ACT_QUIT,
 	MG_ACT_OUTPUT_PAGE,
 	MG_ACT_INPUT_PAGE,
@@ -33,7 +34,7 @@ typedef enum {
 typedef struct {
 	int keys[MG_BINDING_KEYS];
 	size_t count;
-	char label[128]; /* "+ / Right", or "Disabled" */
+	char label[128]; /* "F1 / ?", or "Disabled" */
 } mg_binding;
 
 typedef struct {

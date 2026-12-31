@@ -45,7 +45,7 @@ static void usage(FILE *f)
 	      "interface; --check-config validates the one in place.\n"
 	      "Default keys: 1 output; 2 input; Tab switches; up/down select; "
 	      "+/- volume; "
-	      "m mute; o output or input; q quit.\n",
+	      "m mute; o output or input; F1 or ? the shortcuts; q quit.\n",
 	      f);
 }
 
