@@ -126,6 +126,72 @@ def keybindings(home):
         stop(master, process)
 
 
+def shortcuts(home):
+    """F1 and ? open the shortcuts dialog; the same keys, Esc and its close button close it."""
+    helper = os.path.join(os.path.dirname(os.path.abspath(MIXER)), 'test_help')
+    cell = subprocess.run([helper, '--close', '24', '80'], capture_output=True, check=True).stdout.split()
+    row, column = (int(number) + 1 for number in cell)
+    click = f'\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m'.encode()
+    output = bytearray()
+    master, process = session('xterm-256color', home)
+    try:
+        read_for(master, output)
+        assert b'Keyboard shortcuts' not in output
+        for opening, closing in ((b'?', b'\x1b'), (b'\x1bOP', b'?'), (b'?', b'\x1bOP'), (b'?', click), (b'?', b'q')):
+            mark = len(output)
+            os.write(master, opening + b'\x0c')
+            read_for(master, output)
+            shown = output[mark:]
+            assert b'Keyboard shortcuts' in shown, opening
+            for text in (b'F1 / ?', b'Show the shortcuts', b'Close the shortcuts', b'+ / Right', b'Volume up 5 %',
+                         b'Ctrl+L', b'Tab', b'Switch pages', b'Space', b'Ext Spk checkbox', b'Quit'):
+                assert text in shown, text
+            # the keys go to the dialog: the volume does not move and q does not quit
+            mark = len(output)
+            os.write(master, b'+')
+            read_for(master, output)
+            assert b' 55%' not in output[mark:]
+            mark = len(output)
+            os.write(master, closing)
+            read_for(master, output)
+            os.write(master, b'\x0c')
+            read_for(master, output)
+            assert process.poll() is None, closing
+            assert b'Keyboard shortcuts' not in output[mark:], closing
+            assert b'Speaker' in output[mark:] and b' 50%' in output[mark:]
+        # a click elsewhere leaves the dialog open
+        elsewhere = f'\x1b[<0;{column - 6};{row + 3}M\x1b[<0;{column - 6};{row + 3}m'.encode()
+        mark = len(output)
+        os.write(master, b'?' + elsewhere + b'q')
+        read_for(master, output)
+        assert b'Keyboard shortcuts' in output[mark:]
+        assert process.poll() is None, 'q closes the dialog that is still open'
+        assert finish(master, process, output) == 0
+    finally:
+        stop(master, process)
+    # the dialog follows the configuration
+    configure(home, '[keybindings]\nhelp = "h"\nvolume_up = "u"\n')
+    output = bytearray()
+    master, process = session('vt100', home)
+    try:
+        read_for(master, output)
+        os.write(master, b'?\x0c')
+        read_for(master, output)
+        assert b'Keyboard shortcuts' not in output
+        mark = len(output)
+        os.write(master, b'h\x0c')
+        read_for(master, output)
+        assert b'Keyboard shortcuts' in output[mark:] and b'Volume up 5 %' in output[mark:]
+        assert b'+ / Right' not in output[mark:]
+        mark = len(output)
+        os.write(master, b'h\x0c')
+        read_for(master, output)
+        assert b'Keyboard shortcuts' not in output[mark:]
+        assert finish(master, process, output) == 0
+    finally:
+        stop(master, process)
+
+
 def invalid_configuration(home):
     """A file that is not valid stops the interface with a message."""
     configure(home, '[colours]\n')
@@ -229,7 +295,7 @@ if __name__ == '__main__':
     for terminal in ('xterm-256color', 'vt100'):
         with tempfile.TemporaryDirectory() as directory:
             drive(terminal, directory)
-    for check in (theme, keybindings, invalid_configuration):
+    for check in (theme, keybindings, shortcuts, invalid_configuration):
         with tempfile.TemporaryDirectory() as directory:
             check(directory)
-    print('ui: tabs, signal bars, gauges, keys, applications, resize and configuration passed')
+    print('ui: tabs, signal bars, gauges, keys, applications, resize, configuration and shortcuts passed')
