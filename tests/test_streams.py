@@ -18,8 +18,11 @@ DAEMON = os.environ.get('MIXER_DAEMON_BIN', './build/mixer-daemon')
 STUB = os.path.abspath(os.environ.get('STUB_PCM', './build/libasound_module_pcm_stub.so'))
 HEADSET = '01020304050601'
 HEADSET_TEXT = '06:05:04:03:02:01'
+SPEAKER = 'AABBCCDDEEFF01'
+SPEAKER_TEXT = 'FF:EE:DD:CC:BB:AA'
 RING = 9600  # frames: 200 ms, what applications ask for
 PLAY, ACCEPT, REFUSE, TICK, LIST, STATE, SET, OK, OUTPUT, CAPTURE, INPUT = range(1, 12)
+AUTO, ONLY_CARD, ONLY_DEVICE = range(3)
 CARD_MIC, HEADSET_MIC = 1000, 2000
 
 
@@ -176,6 +179,7 @@ class Daemon:
             conf.write(f'pcm_type.stub {{ lib "{STUB}" }}\n')
             conf.write(f'pcm.card {{ type stub dir "{directory}" name "card" }}\n')
             conf.write(f'pcm.card_mic {{ type stub dir "{directory}" name "card_mic" value {CARD_MIC} }}\n')
+            conf.write(f'pcm.bluetooth_out {{ type stub dir "{directory}" name "any" }}\n')
             for name, value in (('device', 0), ('device_mic', HEADSET_MIC)):
                 prefix = 'mic-' if value else ''
                 conf.write(f'pcm.{name} {{ @args [ ADDRESS ] @args.ADDRESS {{ type string }}\n'
@@ -240,6 +244,20 @@ class Daemon:
             time.sleep(.01)
         return longest
 
+    def choose(self, mode, address=None):
+        reply, _ = self.control.ask(OUTPUT, choice=Choice(mode=mode, addr=(address or '').encode()))
+        assert reply.type == OK
+
+    def hears(self, name, value, seconds=5):
+        """Waits until a PCM plays value, and nothing else."""
+        return wait_until(lambda: set(self.played(name)[-480:]) == {value}, seconds)
+
+    def silent(self, name, seconds=.3):
+        """Whether a PCM plays no application any more."""
+        before = len(self.played(name))
+        time.sleep(seconds)
+        return not any(self.played(name)[before:])
+
     def choose_input(self, address=None):
         choice = Choice(mode=1, addr=address.encode()) if address else Choice(mode=0)
         reply, _ = self.control.ask(INPUT, choice=choice)
@@ -289,7 +307,7 @@ def test_slow_microphone():
         microphone = f'mic-{HEADSET_TEXT}'
         recorder = d.recorder()
         assert wait_until(lambda: recorder.heard() == CARD_MIC)
-        d.control.ask(OUTPUT, choice=Choice(mode=1))  # play on the card
+        d.choose(ONLY_CARD)
         player = d.player(constant(5000))
         assert wait_until(player.advances)
         d.tell(microphone, 'slow')
@@ -323,8 +341,83 @@ def test_stop_with_a_stuck_microphone():
         assert d.stop() < 4
 
 
+def test_slow_output():
+    """A headset takes seconds to open: the application goes on where it is, then moves without losing a sample."""
+    with daemon() as d:
+        ramp = array.array('h', [v for i in range(1, 30001) for v in (i, i)]).tobytes()
+        player = d.player(ramp)
+        assert wait_until(player.advances)
+        d.tell('any', 'slow')
+        d.devices((HEADSET, 'ready'))
+        time.sleep(.2)
+        assert player.advances(1), 'the sound stops while the headset opens'
+        assert d.answers() < .1
+        d.tell('any', 'slow', False)
+        assert wait_until(lambda: any(d.played('any')))
+        assert player.advances()
+        card, headset = d.played('card'), d.played('any')
+        joined = [v for v in card if v] + [v for v in headset if v]
+        assert all(b == a % 30000 + 1 for a, b in zip(joined, joined[1:])), 'samples are lost in the move'
+        assert wait_until(lambda: not d.is_there('card', 'open')), 'the card stays open'
+        # it goes: the card takes over at once
+        d.devices()
+        assert wait_until(lambda: d.is_there('card', 'open') and player.advances(.2), 2)
+        assert wait_until(lambda: not d.is_there('any', 'open'))
+
+
+def test_output_that_stops():
+    """A headset that takes no more audio, one that holds its thread, and one that fails: the card takes over."""
+    for trouble in ('hold', 'stuck', 'gone'):
+        with daemon((HEADSET, 'ready')) as d:
+            player = d.player(constant(5000))
+            assert d.hears('any', 5000)
+            d.tell('any', trouble)
+            started = time.monotonic()
+            assert wait_until(lambda: d.hears('card', 5000, .1), 6), trouble
+            assert time.monotonic() - started < 5
+            assert player.advances() and d.answers() < .1
+            # well again, it is used again
+            d.tell('any', trouble, False)
+            played = len(d.played('any'))
+            assert wait_until(lambda: len(d.played('any')) > played and d.hears('any', 5000, .1), 10), trouble
+            assert not d.is_there('any', 'twice')
+
+
+def test_stop_with_a_stuck_output():
+    """An output that never opens, or never returns, does not keep the daemon from ending."""
+    for trouble in ('slow', 'stuck'):
+        with daemon((HEADSET, 'ready')) as d:
+            d.tell('any', trouble)
+            d.player(constant(5000))
+            time.sleep(.5)
+            assert d.stop() < 4, trouble
+
+
+def test_several_devices():
+    """Automatic keeps the device it plays on when another comes; idle, it takes the last one that came."""
+    with daemon((HEADSET, 'ready')) as d:
+        player = d.player(constant(5000))
+        assert d.hears('any', 5000)
+        d.devices((HEADSET, 'streaming'), (SPEAKER, 'ready'))
+        time.sleep(.5)
+        assert d.hears('any', 5000) and not d.played(SPEAKER_TEXT)
+        # chosen by its address, it is the same output: not opened again
+        d.choose(ONLY_DEVICE, HEADSET)
+        time.sleep(.3)
+        assert player.advances() and not d.played(HEADSET_TEXT)
+        d.choose(AUTO)
+        d.devices((SPEAKER, 'ready'))
+        assert d.hears(SPEAKER_TEXT, 5000) or d.hears('any', 5000)
+        assert wait_until(player.advances)
+    with daemon((HEADSET, 'ready')) as d:
+        d.devices((HEADSET, 'ready'), (SPEAKER, 'ready'))
+        time.sleep(.2)
+        d.player(constant(5000))
+        assert d.hears(SPEAKER_TEXT, 5000) and not d.played('any') and not d.played(HEADSET_TEXT)
+
+
 if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('streams: slow and stuck microphones passed')
+    print('streams: slow, stuck, failing and several outputs, slow and stuck microphones passed')
