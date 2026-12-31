@@ -52,9 +52,14 @@ ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
 
 MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
 
-$(BUILD)/mixer: $(MIXER_OBJECT_SOURCES) $(HEADERS) $(CTUI_DEP) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(LDFLAGS) -o $@ \
-		$(MIXER_OBJECT_SOURCES) $(CTUI_LIBS) $(NCURSES_LIBS) $(ALSA_LIBS) -lm -pthread
+MIXER_OBJECTS := $(MIXER_OBJECT_SOURCES:src/%.c=$(BUILD)/%.o)
+
+$(BUILD)/mixer: $(MIXER_OBJECTS) $(CTUI_DEP)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ \
+		$(MIXER_OBJECTS) $(CTUI_LIBS) $(NCURSES_LIBS) $(ALSA_LIBS) -lm -pthread
+
+$(BUILD)/%.o: src/%.c $(HEADERS) $(CTUI_DEP) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -pthread -c -o $@ $<
 
 PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
 ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
