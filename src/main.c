@@ -3,6 +3,7 @@
 
 /* mixer: audio mixer of the GPD Pocket. */
 
+#include "mixer_gpd/config.h"
 #include "mixer_gpd/meter.h"
 #include "mixer_gpd/mixer.h"
 #include "mixer_gpd/state.h"
@@ -386,6 +387,19 @@ static void choose_input(options *o, char *buffer, size_t size)
 	}
 }
 
+/* The interface, with the colours of the configuration file. */
+static int run_interface(mg_mixer *m, const options *o)
+{
+	static mg_config config;
+	char error[512];
+
+	if (!mg_config_load(&config, error, sizeof(error))) {
+		fprintf(stderr, "Invalid configuration: %s\n", error);
+		return 1;
+	}
+	return mg_ui(m, o->card, o->demo, &o->meter, &config);
+}
+
 static int run(options *o, const set_action *a)
 {
 	mg_mixer *m;
@@ -417,7 +431,7 @@ static int run(options *o, const set_action *a)
 		      stderr);
 		rc = 1;
 	} else {
-		rc = mg_ui(m, o->card, o->demo, &o->meter);
+		rc = run_interface(m, o);
 	}
 	mg_close(m);
 	return rc;

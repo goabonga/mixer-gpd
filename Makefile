@@ -2,9 +2,14 @@
 # Copyright (c) 2026 Chris <goabonga@pm.me>
 
 CC      ?= cc
+ifeq ($(origin CXX),default)
+CXX := $(if $(findstring clang,$(CC)),clang++,g++)
+endif
 CFLAGS  ?= -O2
 WERROR  ?= -Werror
 CFLAGS  += -std=c17 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
+CXXFLAGS ?= -O2
+CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 CPPFLAGS += -D_GNU_SOURCE
 PREFIX  ?= /usr/local
 SYSCONFDIR ?= /etc
@@ -13,7 +18,7 @@ PYTHON ?= python3
 SANITIZE ?= address,undefined
 # -fno-pie -no-pie: on linux-hardened a PIE lands inside the ASan shadow range.
 SAN_FLAGS := -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all)
-SOURCES := $(wildcard src/*.c include/mixer_gpd/*.h tests/*.c)
+SOURCES := $(wildcard src/*.c src/*.cpp include/mixer_gpd/*.h tests/*.c)
 HEADERS := $(wildcard include/mixer_gpd/*.h)
 BUILD   := build
 PLUGIN  := libasound_module_pcm_mixer.so
@@ -50,16 +55,24 @@ $(CTUI_DIR)/build/libctui.a:
 ALSA_CFLAGS := $(shell $(PKG_CONFIG) --cflags alsa)
 ALSA_LIBS := $(shell $(PKG_CONFIG) --libs alsa)
 
-MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
+# The configuration file of the interface is read by toml11, a C++ library,
+# behind a bridge that hands it to the C code as a json-c tree.
+JSON_CFLAGS := $(shell $(PKG_CONFIG) --cflags json-c)
+JSON_LIBS := $(shell $(PKG_CONFIG) --libs json-c)
 
-MIXER_OBJECTS := $(MIXER_OBJECT_SOURCES:src/%.c=$(BUILD)/%.o)
+MIXER_OBJECT_SOURCES := src/main.c src/ui.c src/config.c src/mixer.c src/route_switch.c src/client.c src/proto.c src/state.c src/meter.c src/bluetooth.c
+
+MIXER_OBJECTS := $(MIXER_OBJECT_SOURCES:src/%.c=$(BUILD)/%.o) $(BUILD)/toml_bridge.o
 
 $(BUILD)/mixer: $(MIXER_OBJECTS) $(CTUI_DEP)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ \
-		$(MIXER_OBJECTS) $(CTUI_LIBS) $(NCURSES_LIBS) $(ALSA_LIBS) -lm -pthread
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ \
+		$(MIXER_OBJECTS) $(CTUI_LIBS) $(NCURSES_LIBS) $(ALSA_LIBS) $(JSON_LIBS) -lm -pthread
+
+$(BUILD)/toml_bridge.o: src/toml_bridge.cpp include/mixer_gpd/toml_bridge.h | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(JSON_CFLAGS) -c -o $@ $<
 
 $(BUILD)/%.o: src/%.c $(HEADERS) $(CTUI_DEP) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -pthread -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(JSON_CFLAGS) -pthread -c -o $@ $<
 
 PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
 ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
@@ -163,7 +176,8 @@ format-check: ## Check the formatting without modifying files.
 	clang-format --dry-run -Werror $(SOURCES)
 
 lint: $(CTUI_DEP) ## Analyse the sources with clang-tidy.
-	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) -std=c17 -Iinclude
+	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- $(CPPFLAGS) $(ALSA_CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(JSON_CFLAGS) -std=c17 -Iinclude
+	clang-tidy --quiet $(filter %.cpp,$(SOURCES)) -- $(CPPFLAGS) $(JSON_CFLAGS) -std=c++11 -Iinclude
 
 install: all ## Install under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/mixer $(DESTDIR)$(PREFIX)/bin/mixer
@@ -202,7 +216,9 @@ help: ## Show the targets and the build options.
 	@printf '\nOptions:\n'
 	@printf '  %-16s %s\n' \
 		'CC' 'C compiler (default: cc).' \
+		'CXX' 'C++ compiler of the toml11 bridge (g++, or clang++ with CC=clang).' \
 		'CFLAGS' 'C compiler flags (default: -O2 plus the required C17 flags).' \
+		'CXXFLAGS' 'C++ compiler flags (default: -O2 plus the required C++11 flags).' \
 		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
 		'LDFLAGS' 'Linker flags.' \
 		'WERROR' 'Flag turning warnings into errors (default: -Werror; empty keeps them warnings).' \

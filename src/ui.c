@@ -481,7 +481,7 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 }
 
 int mg_ui(mg_mixer *m, const char *card, bool demo,
-	  const mg_meter_config *config)
+	  const mg_meter_config *config, mg_config *settings)
 {
 	ui_state u = {.mixer = m, .card = card, .demo = demo, .notice = ""};
 
@@ -499,8 +499,7 @@ int mg_ui(mg_mixer *m, const char *card, bool demo,
 	keypad(stdscr, TRUE);
 	curs_set(0);
 	timeout(FRAME_MS);
-	ctui_theme_init();
-	bkgd((chtype)ctui_attr(CTUI_PAIR_BODY, false));
+	mg_config_apply(settings);
 	ctui_meter_init(&u.in_meter, false);
 	ctui_meter_init(&u.out_meter, false);
 	u.last_frame = seconds();
@@ -517,7 +516,9 @@ int mg_ui(mg_mixer *m, const char *card, bool demo,
 		collect(m, u.page, &list, u.notice, sizeof(u.notice));
 		if (list.count && u.selected[u.page] >= list.count)
 			u.selected[u.page] = list.count - 1;
+		ctui_style_begin(&settings->style);
 		draw(&u, &list, now - u.last_frame);
+		ctui_style_end();
 		u.last_frame = now;
 		refresh();
 		if (u.result || !handle_key(&u, &list, getch()))
