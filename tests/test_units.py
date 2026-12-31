@@ -25,7 +25,11 @@ def test_socket_and_service():
     assert socket['Install']['WantedBy'] == 'sockets.target'
     assert service['Unit']['Requires'] == 'mixer-daemon.socket'
     assert service['Unit']['After'] == 'mixer-daemon.socket'
-    assert service['Service']['ExecStart'] == '/usr/bin/mixer-daemon'
+    # what the controllers choose is kept in the directory systemd gives to its user
+    directory = '/var/lib/' + service['Service']['StateDirectory']
+    assert service['Service']['ExecStart'] == f'/usr/bin/mixer-daemon --state {directory}/choices'
+    # and not in the one of mixer-state.service, which runs as root
+    assert service['Service']['StateDirectory'] != unit('mixer-state.service')['Service']['StateDirectory']
     # its own user, which reaches the sound card through the audio group
     assert service['Service']['User'] == 'mixer'
     assert service['Service']['SupplementaryGroups'].split() == ['audio', 'bluetooth']
@@ -56,7 +60,8 @@ def test_state_service():
 
 def test_programs_accept_what_the_units_run():
     mixd = os.environ.get('MIXER_DAEMON_BIN', './build/mixer-daemon')
-    assert 'mixer-daemon.socket' in subprocess.run([mixd, '--help'], capture_output=True, text=True).stdout
+    help_text = subprocess.run([mixd, '--help'], capture_output=True, text=True).stdout
+    assert 'mixer-daemon.socket' in help_text and '--state' in help_text
     mixer = os.environ.get('MIXER_BIN', './build/mixer')
     help_text = subprocess.run([mixer, '--help'], capture_output=True, text=True).stdout
     assert '--store' in help_text and '--restore' in help_text
