@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Chris <goabonga@pm.me>
-"""What the daemon plays and records, sample by sample, on PCMs that can be slow, stuck or refused (tests/stub_pcm.c)."""
+"""What the daemon plays and records, sample by sample, on PCMs that can be slow, stuck or refused (tests/stub_pcm.c), and the mixer that
+commands it."""
 import array
 import contextlib
 import ctypes
@@ -16,6 +17,8 @@ import time
 
 DAEMON = os.environ.get('MIXER_DAEMON_BIN', './build/mixer-daemon')
 STUB = os.path.abspath(os.environ.get('STUB_PCM', './build/libasound_module_pcm_stub.so'))
+MIXER = os.environ.get('MIXER_BIN', './build/mixer')
+STUB_CARD = os.path.abspath(os.environ.get('STUB_CTL', './build/libasound_module_ctl_stub.so'))
 HEADSET = '01020304050601'
 HEADSET_TEXT = '06:05:04:03:02:01'
 SPEAKER = 'AABBCCDDEEFF01'
@@ -184,9 +187,12 @@ class Daemon:
         self.bluetooth = socket.socket(socket.AF_UNIX)
         self.bluetooth.bind(os.path.join(directory, 'bluetooth.sock'))
         self.bluetooth.listen(4)
-        self.bluetooth.settimeout(5)
+        self.clients = []
+        self.snapshot = snapshot(*devices)
+        threading.Thread(target=self.accept, daemon=True).start()
         with open(os.path.join(directory, 'alsa.conf'), 'w') as conf:
             conf.write(f'pcm_type.stub {{ lib "{STUB}" }}\n')
+            conf.write(f'ctl_type.stub {{ lib "{STUB_CARD}" }}\nctl.stub {{ type stub }}\n')
             conf.write(f'pcm.card {{ type stub dir "{directory}" name "card" }}\n')
             conf.write(f'pcm.card_mic {{ type stub dir "{directory}" name "card_mic" value {CARD_MIC} }}\n')
             conf.write(f'pcm.bluetooth_out {{ type stub dir "{directory}" name "any" }}\n')
@@ -195,21 +201,38 @@ class Daemon:
                 conf.write(f'pcm.{name} {{ @args [ ADDRESS ] @args.ADDRESS {{ type string }}\n'
                            f' type stub dir "{directory}" value {value}\n'
                            f' name {{ @func concat strings [ "{prefix}" $ADDRESS ] }} }}\n')
-        environment = dict(os.environ, ALSA_CONFIG_PATH=os.path.join(directory, 'alsa.conf'),
-                           MIXER_BLUETOOTH_SOCKET=os.path.join(directory, 'bluetooth.sock'))
+        self.environment = dict(os.environ, ALSA_CONFIG_PATH=os.path.join(directory, 'alsa.conf'),
+                                MIXER_SOCKET=self.path,
+                                MIXER_BLUETOOTH_SOCKET=os.path.join(directory, 'bluetooth.sock'))
         with open(self.log, 'w') as log:
             self.process = subprocess.Popen(
                 [DAEMON, '--socket', self.path, '--device', 'card', '--bluetooth-address-pcm', 'device',
                  '--input-device', 'card_mic', '--bluetooth-input-address-pcm', 'device_mic'],
-                stderr=log, env=environment)
-        self.client, _ = self.bluetooth.accept()
-        self.devices(*devices)
+                stderr=log, env=self.environment)
+        assert wait_until(lambda: self.clients)
         assert wait_until(lambda: os.path.exists(self.path))
         self.control = Connection(self.path)
         self.streams = []
 
+    def accept(self):
+        """The fake bluetooth-daemon: whoever connects gets the devices."""
+        with contextlib.suppress(OSError):
+            while True:
+                client, _ = self.bluetooth.accept()
+                with contextlib.suppress(OSError):
+                    client.sendall(self.snapshot)
+                self.clients.append(client)
+
     def devices(self, *devices):
-        self.client.sendall(snapshot(*devices))
+        self.snapshot = snapshot(*devices)
+        for client in self.clients:
+            with contextlib.suppress(OSError):  # a command that ended
+                client.sendall(self.snapshot)
+
+    def mixer(self, *arguments):
+        """Runs the mixer on this daemon, with a card that is not there either."""
+        return subprocess.run([MIXER, '--card', 'stub', *arguments], capture_output=True, text=True, timeout=10,
+                              env=self.environment)
 
     def tell(self, name, what, on=True):
         path = os.path.join(self.directory, f'{name}.{what}')
@@ -305,8 +328,10 @@ class Daemon:
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()
-        self.client.close()
+        self.bluetooth.shutdown(socket.SHUT_RDWR)
         self.bluetooth.close()
+        for client in self.clients:
+            client.close()
 
 
 @contextlib.contextmanager
@@ -546,8 +571,34 @@ def test_refused_routes():
         assert d.routes()[player.id][0] == DEFAULT
 
 
+def test_commands():
+    """mixer --app reads and chooses the output of an application of the daemon."""
+    with daemon((HEADSET, 'ready')) as d:
+        d.choose(ONLY_CARD)
+        player = d.player(constant(1000))
+        assert d.hears('card', 1000)
+        assert f'app {player.id}: ' in d.mixer('--list').stdout
+        assert d.mixer('--set', player.id, '40%').stdout == '40 on\n'
+        assert d.mixer('--get', player.id).stdout == '40 on\n'
+        assert d.mixer('--set', player.id, '100%').returncode == 0
+        assert d.mixer('--app', player.id, '--get-output').stdout == 'Default\n'
+        assert d.mixer('--app', player.id, '--set-output', 'Device 01').stdout == 'Device 01\n'
+        assert d.hears(HEADSET_TEXT, 1000)
+        assert d.mixer('--app', player.id, '--get-output').stdout == 'Device 01\n'
+        assert d.mixer('--get-output').stdout == 'Card\n', 'the output of the daemon does not change'
+        d.devices((HEADSET, 'connecting'))
+        assert d.hears('card', 1000)
+        assert d.mixer('--app', player.id, '--get-output').stdout == 'Device 01 (on Card)\n'
+        refused = d.mixer('--app', player.id, '--set-output', 'Nope')
+        assert refused.returncode == 1 and 'Cannot choose the output of' in refused.stderr
+        missing = d.mixer('--app', 'nobody-1', '--get-output')
+        assert missing.returncode == 1 and 'No control named nobody-1' in missing.stderr
+        assert d.mixer('--app', player.id, '--set-output', 'default').stdout == 'Default\n'
+        assert d.routes()[player.id][0] == DEFAULT
+
+
 if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones passed')
+    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones, commands passed')
