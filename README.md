@@ -70,9 +70,15 @@ list.
 | o | on the Output page, choose where the daemon plays: automatic, the card, each Bluetooth device; on the Input page, which microphone it records: the card or a Bluetooth device |
 | Space | flip the *Ext Spk* checkbox of the `Speaker` frame |
 | Ctrl-L | redraw |
+| F1 / ? | show the keyboard shortcuts |
 | q | quit |
 
 These are the default keys; the [configuration](#configuration) changes them.
+`F1` or `?` lists the shortcuts with the keys in use. The same keys, `Esc`, `Enter`,
+`q` or a click on the close button of the list close it, and the arrows, `PageUp`,
+`PageDown` and the mouse wheel scroll it; the other keys do nothing while it is
+shown. Since the interface listens to the mouse, selecting text in the terminal
+usually needs `Shift` held.
 
 The header shows a speaker icon and the two pages. The status bar shows `mixer-gpd`
 and its version on the left (yellow in the demo, red after a failure, followed by the
@@ -113,6 +119,7 @@ value.
 
 | Action | Default | What it does |
 | --- | --- | --- |
+| `help` | `F1`, `?` | show the keyboard shortcuts |
 | `quit` | `q` | quit |
 | `output_page` | `1` | show the Output page |
 | `input_page` | `2` | show the Input page |
