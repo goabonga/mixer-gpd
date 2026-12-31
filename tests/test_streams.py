@@ -5,13 +5,17 @@ commands it."""
 import array
 import contextlib
 import ctypes
+import fcntl
 import mmap
 import os
+import pty
+import select
 import signal
 import socket
 import struct
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 
@@ -597,8 +601,54 @@ def test_commands():
         assert d.routes()[player.id][0] == DEFAULT
 
 
+def test_interface():
+    """The select box of an application moves it, says when the card stands in, and closes when it leaves."""
+    def screen():
+        """What the interface draws from nothing."""
+        os.write(master, b'\x0c')
+        output, deadline = bytearray(), time.monotonic() + .4
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], .02)[0]:
+                output.extend(os.read(master, 65536))
+        return bytes(output)
+
+    with daemon((HEADSET, 'ready')) as d:
+        d.choose(ONLY_CARD)
+        first, second = d.player(constant(1000)), d.player(constant(200))
+        assert d.hears('card', 1200)
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 80, 0, 0))
+        interface = subprocess.Popen(
+            [MIXER, '--card', 'stub', '--no-meters'], stdin=slave, stdout=slave, stderr=slave,
+            env=dict(d.environment, TERM='xterm-256color', LC_ALL='C.UTF-8', XDG_CONFIG_HOME=d.directory))
+        os.close(slave)
+        try:
+            assert b'Speaker' in screen()
+            os.write(master, b'2')
+            assert second.id.encode() in screen()
+            os.write(master, b'\x1bOBo\x1bOF\r')
+            assert d.hears(HEADSET_TEXT, 200) and d.hears('card', 1000)
+            shown = screen()
+            assert b'Device 01' in shown and b'(on Card)' not in shown
+            d.devices()
+            assert d.hears('card', 1200)
+            assert b'Device 01 (on Card)' in screen()
+            os.write(master, b'o')
+            assert b'Device 01 (absent)' in screen()
+            second.stop()
+            d.streams.remove(second)
+            assert wait_until(lambda: b'absent' not in screen()), 'the box of an application that left'
+            os.write(master, b'q')
+            assert interface.wait(timeout=5) == 0
+        finally:
+            interface.kill()
+            interface.wait()
+            os.close(master)
+        assert d.routes() == {first.id: (DEFAULT, '', ONLY_CARD, '')}
+
+
 if __name__ == '__main__':
     for name, function in sorted(globals().items()):
         if name.startswith('test_'):
             function()
-    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones, commands passed')
+    print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones, commands and interface passed')

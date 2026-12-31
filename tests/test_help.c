@@ -62,6 +62,16 @@ static void test_open(void)
 	CHECK(ctui_helpview_lines(&help.view) > 0);
 }
 
+/* The same key opens the select box of an application. */
+static void test_device_key(void)
+{
+	mg_help help;
+
+	mg_help_open(&help);
+	CHECK(strcmp(keys_of(&help, "Output or microphone"), "o") == 0);
+	CHECK(strcmp(keys_of(&help, "Application output"), "o") == 0);
+}
+
 static void test_every_action_is_listed(void)
 {
 	mg_config config;
@@ -193,6 +203,7 @@ int main(int argc, char **argv)
 	}
 	test_open();
 	test_every_action_is_listed();
+	test_device_key();
 	test_closing_keys();
 	test_other_keys_keep_it_open();
 	test_close_button();

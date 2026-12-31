@@ -192,6 +192,73 @@ def shortcuts(home):
         stop(master, process)
 
 
+def click(row, column):
+    return f'\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m'.encode()
+
+
+def application_outputs(home):
+    """The select box of an application, by the keys and by the mouse."""
+    configure(home, '[keybindings]\ndevice = "d"\n')
+    output = bytearray()
+    master, process = session('xterm-256color', home, 32, 80)
+
+    def send(keys):
+        """The whole screen, once the keys had their effect."""
+        os.write(master, keys)
+        read_for(master, output)
+        mark = len(output)
+        os.write(master, b'\x0c')
+        read_for(master, output)
+        return bytes(output[mark:])
+
+    try:
+        read_for(master, output)
+        shown = send(b'2')
+        assert b'[d] Card' in shown and b'[d] Output' not in shown
+        # an application selected: the key is for it
+        shown = send(b'\x1bOB' * 4)
+        assert b'[d] Output' in shown and b'[d] Card' not in shown and b'Default' in shown
+        assert b'Demo Speaker' not in shown
+        shown = send(b'd')
+        assert b'Demo Headset' in shown and b'Demo Speaker' in shown
+        # Esc closes it and changes nothing; the keys go to the box, q included
+        shown = send(b'\x1bOB\x1bOB\x1b')
+        assert b'Demo Headset' not in shown and process.poll() is None
+        shown = send(b'dq+')
+        assert b'Demo Speaker' in shown and process.poll() is None
+        shown = send(b'\x1bOB\x1bOB\r')
+        assert b'Demo Headset' in shown and b'Demo Speaker' not in shown, 'the choice of Enter'
+        shown = send(b'd\x1bOH ')
+        assert b'Demo Headset' not in shown, 'the choice of Space'
+        # the mouse: the box of the second application, which gets selected
+        assert b'mpg123-2' in shown
+        shown = send(click(28, 30))
+        assert b'Demo Speaker' in shown
+        shown = send(click(5, 30))
+        assert b'Demo Speaker' not in shown, 'a click elsewhere closes it'
+        shown = send(click(28, 30))
+        assert b'Demo Speaker' in shown
+        # the screen ends too soon below its row: it is drawn higher, its last option on row 30
+        shown = send(click(30, 30))
+        assert b'Demo Speaker' in shown and b'Demo Headset' not in shown, 'the choice of a click'
+        # a volume key goes to the application again
+        assert b' 95%' in send(b'-')
+        assert finish(master, process, output) == 0
+    finally:
+        stop(master, process)
+    # the smallest supported size
+    output = bytearray()
+    master, process = session('vt100', home, 12, 44)
+    try:
+        read_for(master, output)
+        assert b'Demo Speaker' in send(b'2' + b'\x1bOB' * 4 + b'd')
+        shown = send(b'\x1bOB\n')
+        assert b'Card' in shown and b'Demo Speaker' not in shown
+        assert finish(master, process, output) == 0
+    finally:
+        stop(master, process)
+
+
 def invalid_configuration(home):
     """A file that is not valid stops the interface with a message."""
     configure(home, '[colours]\n')
@@ -304,7 +371,7 @@ if __name__ == '__main__':
     for terminal in ('xterm-256color', 'vt100'):
         with tempfile.TemporaryDirectory() as directory:
             drive(terminal, directory)
-    for check in (theme, keybindings, shortcuts, invalid_configuration):
+    for check in (theme, keybindings, shortcuts, application_outputs, invalid_configuration):
         with tempfile.TemporaryDirectory() as directory:
             check(directory)
-    print('ui: tabs, signal bars, gauges, keys, applications, resize, configuration and shortcuts passed')
+    print('ui: tabs, signal bars, gauges, keys, applications, their outputs, resize, configuration and shortcuts passed')
