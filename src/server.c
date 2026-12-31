@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <math.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +48,13 @@ typedef struct {
 	bool muted;
 } remembered;
 
+/*
+ * Only the servicing thread writes the clients, the settings and the memory,
+ * so it reads them freely. The PCM threads read the clients, and write their
+ * gains and levels. The lock covers what one side writes and the other uses.
+ */
 struct mg_server {
+	pthread_mutex_t lock;
 	int listener;
 	client clients[CLIENTS_MAX];
 	remembered memory[MG_PROTO_CLIENTS_MAX];
@@ -82,12 +89,17 @@ static void remember(mg_server *s, const client *c)
 
 static void drop(mg_server *s, client *c)
 {
+	client gone = *c;
+
 	if (c->player)
 		remember(s, c);
-	if (c->ring)
-		munmap(c->ring, c->size);
-	close(c->fd);
+	pthread_mutex_lock(&s->lock);
 	*c = (client){.fd = -1};
+	pthread_mutex_unlock(&s->lock);
+	/* no PCM thread uses it any more */
+	if (gone.ring)
+		munmap(gone.ring, gone.size);
+	close(gone.fd);
 }
 
 mg_server *mg_server_create(int listen_fd)
@@ -96,6 +108,7 @@ mg_server *mg_server_create(int listen_fd)
 
 	if (!s)
 		return NULL;
+	pthread_mutex_init(&s->lock, NULL);
 	s->listener = listen_fd;
 	for (int i = 0; i < CLIENTS_MAX; i++)
 		s->clients[i].fd = -1;
@@ -110,6 +123,7 @@ void mg_server_destroy(mg_server *s)
 		if (s->clients[i].fd >= 0)
 			drop(s, &s->clients[i]);
 	close(s->listener);
+	pthread_mutex_destroy(&s->lock);
 	free(s);
 }
 
@@ -225,7 +239,6 @@ static void play(mg_server *s, client *c, const mg_msg *request)
 	}
 	process_name(c->pid, c->name, sizeof(c->name));
 	generate_id(s, c);
-	c->player = true;
 	c->percent = 100;
 	c->muted = false;
 	for (unsigned int i = 0; i < MG_PROTO_CLIENTS_MAX; i++) {
@@ -235,13 +248,16 @@ static void play(mg_server *s, client *c, const mg_msg *request)
 		c->muted = s->memory[i].muted;
 	}
 	c->gain = c->muted ? 0 : mg_gain_from_percent(c->percent);
+	pthread_mutex_lock(&s->lock);
+	c->player = true;
+	pthread_mutex_unlock(&s->lock);
 	reply.u.accept.frames = frames;
 	snprintf(reply.u.accept.id, sizeof(reply.u.accept.id), "%s", c->id);
 	mg_proto_send(c->fd, &reply, memory);
 	close(memory);
 }
 
-static void capture(client *c, const mg_msg *request)
+static void capture(mg_server *s, client *c, const mg_msg *request)
 {
 	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_ACCEPT};
 	uint32_t frames = request->u.play.frames;
@@ -260,7 +276,9 @@ static void capture(client *c, const mg_msg *request)
 		refuse(c, -memory);
 		return;
 	}
+	pthread_mutex_lock(&s->lock);
 	c->capture = true;
+	pthread_mutex_unlock(&s->lock);
 	reply.u.accept.frames = frames;
 	snprintf(reply.u.accept.id, sizeof(reply.u.accept.id), "capture");
 	mg_proto_send(c->fd, &reply, memory);
@@ -285,8 +303,10 @@ static mg_level_reading take_mix(mg_server *s)
 static void list(mg_server *s, client *c)
 {
 	mg_msg reply = {.version = MG_PROTO_VERSION, .type = MG_MSG_STATE};
-	mg_level_reading mix = take_mix(s);
+	mg_level_reading mix;
 
+	pthread_mutex_lock(&s->lock);
+	mix = take_mix(s);
 	reply.u.state.clipped = mix.clipped;
 	reply.u.state.rms_db = (float)mix.rms_db;
 	reply.u.state.peak_db = (float)mix.peak_db;
@@ -314,6 +334,7 @@ static void list(mg_server *s, client *c)
 		info->rms_db = (float)level.rms_db;
 		info->peak_db = (float)level.peak_db;
 	}
+	pthread_mutex_unlock(&s->lock);
 	mg_proto_send(c->fd, &reply, -1);
 }
 
@@ -329,12 +350,14 @@ static void set(mg_server *s, client *c, const mg_msg *request)
 		reply.type = MG_MSG_REFUSE;
 		reply.u.refuse.error = ENOENT;
 	} else {
+		pthread_mutex_lock(&s->lock);
 		if (request->u.set.percent >= 0)
 			target->percent = request->u.set.percent > 100
 					      ? 100
 					      : request->u.set.percent;
 		if (request->u.set.muted >= 0)
 			target->muted = request->u.set.muted != 0;
+		pthread_mutex_unlock(&s->lock);
 		remember(s, target);
 	}
 	mg_proto_send(c->fd, &reply, -1);
@@ -406,7 +429,7 @@ static void handle(mg_server *s, client *c, const mg_msg *message)
 		choose_output(s, c, message);
 		break;
 	case MG_MSG_CAPTURE:
-		capture(c, message);
+		capture(s, c, message);
 		break;
 	case MG_MSG_INPUT:
 		choose_input(s, c, message);
@@ -433,7 +456,9 @@ static void accept_client(mg_server *s)
 		close(fd);
 		return;
 	}
+	pthread_mutex_lock(&s->lock);
 	*slot = (client){.fd = fd, .pid = pid};
+	pthread_mutex_unlock(&s->lock);
 }
 
 static void receive(mg_server *s, client *c)
@@ -486,6 +511,7 @@ void mg_server_mix(mg_server *s, unsigned int output, int16_t *out,
 	if (frames > BLOCK_MAX)
 		frames = BLOCK_MAX;
 	memset(accumulator, 0, sizeof(int32_t) * 2 * frames);
+	pthread_mutex_lock(&s->lock);
 	for (int i = 0; i < CLIENTS_MAX; i++) {
 		client *c = &s->clients[i];
 		uint32_t got;
@@ -510,6 +536,7 @@ void mg_server_mix(mg_server *s, unsigned int output, int16_t *out,
 	}
 	mg_mix_finish(accumulator, out, frames, &clipped);
 	mg_levels_add(&s->mix[output], out, frames, clipped);
+	pthread_mutex_unlock(&s->lock);
 }
 
 unsigned int mg_server_running(const mg_server *s)
@@ -571,6 +598,7 @@ void mg_server_capture_feed(mg_server *s, const int16_t *frames, uint32_t count)
 {
 	mg_msg tick = {.version = MG_PROTO_VERSION, .type = MG_MSG_TICK};
 
+	pthread_mutex_lock(&s->lock);
 	for (int i = 0; i < CLIENTS_MAX; i++) {
 		client *c = &s->clients[i];
 
@@ -579,4 +607,5 @@ void mg_server_capture_feed(mg_server *s, const int16_t *frames, uint32_t count)
 		mg_ring_write(c->ring, frames, count);
 		mg_proto_send(c->fd, &tick, -1);
 	}
+	pthread_mutex_unlock(&s->lock);
 }

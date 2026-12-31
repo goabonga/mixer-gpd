@@ -5,8 +5,12 @@
  * The mixing daemon without its sound card: it accepts players (the ALSA
  * plugin) and controllers (the mixer) on a listening socket, gives each
  * player an id name-N, and mixes their rings one period at a time. The caller
- * drives it: mg_server_service() between periods, mg_server_mix() for each
- * period to play.
+ * drives it: mg_server_service() often enough to answer them, mg_server_mix()
+ * for each period to play.
+ *
+ * One thread creates, services, questions and destroys the server. The threads
+ * of the PCMs only call mg_server_mix() and mg_server_capture_feed(), which
+ * hold its lock for the time of one period of samples: nothing blocks under it.
  */
 
 #ifndef MIXER_GPD_SERVER_H

@@ -4,6 +4,7 @@
 /* mixer-daemon: mixes the players of the ALSA plugin into the sound card. */
 
 #include "mixer_gpd/bluetooth.h"
+#include "mixer_gpd/microphone.h"
 #include "mixer_gpd/proto.h"
 #include "mixer_gpd/server.h"
 #include "mixer_gpd/version.h"
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -28,16 +30,22 @@
 #define BLUETOOTH_BY_ADDRESS "mixer_bluetooth"
 #define INPUT_DEFAULT "plughw:CARD=chtrt5645,DEV=0"
 #define BLUETOOTH_INPUT_BY_ADDRESS "mixer_bluetooth_in"
-#define CAPTURE_READS 8
+#define TICK_MS 50 /* how often an application that records is looked at */
+#define SHUTDOWN_SECONDS 2
 #define PCM_NAME_MAX 96
 #define BLUETOOTH_BACKOFF_SECONDS 5
 
 static volatile sig_atomic_t stopping;
+static int wake = -1; /* an eventfd: there is something to look at */
 
 static void stop(int signal)
 {
+	int saved = errno;
+
 	(void)signal;
 	stopping = 1;
+	eventfd_write(wake, 1);
+	errno = saved;
 }
 
 static double seconds(void)
@@ -122,13 +130,11 @@ static void usage(FILE *f)
 }
 
 typedef struct {
-	const char *card;	      /* --device */
-	const char *bluetooth;	      /* --bluetooth-device */
-	const char *by_address;	      /* --bluetooth-address-pcm */
-	const char *input;	      /* --input-device */
-	const char *input_by_address; /* --bluetooth-input-address-pcm */
-	mg_bt *bt;   /* bluetooth-daemon; NULL with --no-bluetooth */
-	bool failed; /* the Bluetooth PCM could not be opened */
+	const char *card;	/* --device */
+	const char *bluetooth;	/* --bluetooth-device */
+	const char *by_address; /* --bluetooth-address-pcm */
+	mg_bt *bt;		/* bluetooth-daemon; NULL with --no-bluetooth */
+	bool failed;		/* the Bluetooth PCM could not be opened */
 	double failed_at;
 	char device[PCM_NAME_MAX]; /* the PCM of the device chosen */
 } outputs;
@@ -177,12 +183,15 @@ static const char *wanted_output(outputs *o, double now, int mode,
 static void wait_for_clients(mg_server *server, int timeout_ms)
 {
 	int fds[40];
-	struct pollfd waits[40];
+	struct pollfd waits[41];
 	unsigned int n = mg_server_descriptors(server, fds, 40);
+	eventfd_t count;
 
 	for (unsigned int i = 0; i < n; i++)
 		waits[i] = (struct pollfd){fds[i], POLLIN, 0};
-	poll(waits, n, timeout_ms);
+	waits[n] = (struct pollfd){wake, POLLIN, 0};
+	if (poll(waits, n + 1, timeout_ms) > 0 && waits[n].revents)
+		eventfd_read(wake, &count);
 }
 
 /* Plays one period; the card is closed on a failure it cannot recover. */
@@ -205,135 +214,8 @@ static void play_period(mg_server *server, snd_pcm_t **pcm, int16_t *block,
 	}
 }
 
-/* The microphone the daemon records, while an application records. */
-typedef struct {
-	snd_pcm_t *pcm;
-	char open_name[PCM_NAME_MAX];
-	char announced[PCM_NAME_MAX];
-	char device[PCM_NAME_MAX]; /* the PCM of the device chosen */
-	double idle_since;
-	double retry_at;
-	bool on_bluetooth;
-	bool failed; /* the Bluetooth microphone could not be opened */
-	double failed_at;
-} microphone;
-
-/*
- * The PCM to record from: the card, or the device a controller chose while it
- * is there and its microphone did not just fail to open.
- */
-static const char *wanted_input(const outputs *o, microphone *m, double now,
-				int mode, const char *address, bool *bluetooth)
-{
-	char text[MG_BT_ADDR_TEXT];
-	const mg_bt_device *device;
-
-	*bluetooth = false;
-	if (mode != MG_INPUT_DEVICE || !o->bt ||
-	    (m->failed && now - m->failed_at <= BLUETOOTH_BACKOFF_SECONDS))
-		return o->input;
-	device = mg_bt_find(o->bt, address);
-	if (!device || device->state == MG_BT_CONNECTING ||
-	    !mg_bt_address_text(address, text, sizeof(text)))
-		return o->input;
-	snprintf(m->device, sizeof(m->device), "%s:\"%s\"", o->input_by_address,
-		 text);
-	*bluetooth = true;
-	return m->device;
-}
-
-static void close_microphone(microphone *m)
-{
-	if (m->pcm) {
-		snd_pcm_drop(m->pcm);
-		snd_pcm_close(m->pcm);
-	}
-	m->pcm = NULL;
-}
-
-static int open_microphone(snd_pcm_t **pcm, const char *device)
-{
-	int rc =
-	    snd_pcm_open(pcm, device, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
-
-	if (rc >= 0)
-		rc = snd_pcm_set_params(*pcm, SND_PCM_FORMAT_S16_LE,
-					SND_PCM_ACCESS_RW_INTERLEAVED, 2, RATE,
-					1, 60000);
-	if (rc >= 0)
-		rc = snd_pcm_start(*pcm);
-	if (rc < 0 && *pcm) {
-		snd_pcm_close(*pcm);
-		*pcm = NULL;
-	}
-	return rc;
-}
-
-/* Opens, switches and closes the microphone, and gives what it heard to the
- * applications that record. Returns whether any application does. */
-static bool service_microphone(mg_server *server, outputs *o, microphone *m,
-			       double now, int16_t *block, unsigned int period)
-{
-	char address[MG_PROTO_ADDR_MAX];
-	bool recording = mg_server_capturing(server) > 0;
-	bool bluetooth;
-	int mode = mg_server_input(server, address);
-	const char *device = wanted_input(o, m, now, mode, address, &bluetooth);
-
-	if (recording)
-		m->idle_since = now;
-	if (m->pcm &&
-	    (strcmp(m->open_name, device) != 0 ||
-	     (!recording && now - m->idle_since > IDLE_CLOSE_SECONDS)))
-		close_microphone(m);
-	if (!m->pcm && recording && now >= m->retry_at) {
-		int rc = open_microphone(&m->pcm, device);
-
-		if (rc < 0) {
-			fprintf(stderr, "Cannot open %s: %s\n", device,
-				snd_strerror(rc));
-			if (bluetooth) {
-				/* the microphone of the card takes over */
-				m->failed = true;
-				m->failed_at = now;
-			} else {
-				m->retry_at = now + RETRY_SECONDS;
-			}
-		} else {
-			snprintf(m->open_name, sizeof(m->open_name), "%s",
-				 device);
-			m->on_bluetooth = bluetooth;
-			if (strcmp(m->announced, device) != 0)
-				fprintf(stderr, "Input: %s\n", device);
-			snprintf(m->announced, sizeof(m->announced), "%s",
-				 device);
-		}
-	}
-	for (int reads = 0; m->pcm && reads < CAPTURE_READS; reads++) {
-		snd_pcm_sframes_t got = snd_pcm_readi(m->pcm, block, period);
-
-		if (got == -EAGAIN)
-			break;
-		if (got < 0)
-			got = snd_pcm_recover(m->pcm, (int)got, 1);
-		if (got < 0) {
-			fprintf(stderr, "Input failed: %s\n",
-				snd_strerror((int)got));
-			close_microphone(m);
-			m->retry_at = now + RETRY_SECONDS;
-			if (m->on_bluetooth) {
-				m->failed = true;
-				m->failed_at = now;
-			}
-			break;
-		}
-		if (got > 0)
-			mg_server_capture_feed(server, block, (uint32_t)got);
-	}
-	return recording;
-}
-
-static void run(mg_server *server, outputs *o, unsigned int period)
+static void run(mg_server *server, outputs *o, mg_microphone *mic,
+		unsigned int period)
 {
 	snd_pcm_t *pcm = NULL;
 	char open_name[PCM_NAME_MAX] = "";
@@ -342,18 +224,9 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 	double idle_since = 0;
 	double retry_at = 0;
 	int16_t *block = calloc(2 * (size_t)period, sizeof(*block));
-	int16_t *heard = calloc(2 * (size_t)period, sizeof(*heard));
-	microphone mic = {0};
-	int period_ms = (int)(1000u * period / RATE);
-	bool recording = false;
 
-	if (!block || !heard) {
-		free(block);
-		free(heard);
+	if (!block)
 		return;
-	}
-	if (period_ms < 1)
-		period_ms = 1;
 	while (!stopping) {
 		double now = seconds();
 		char address[MG_PROTO_ADDR_MAX];
@@ -364,8 +237,7 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 		if (o->bt)
 			mg_bt_poll(o->bt, mg_bt_now());
 		mg_server_service(server);
-		recording =
-		    service_microphone(server, o, &mic, now, heard, period);
+		mg_microphone_service(mic, now);
 		mode = mg_server_output(server, address);
 		device = wanted_output(o, now, mode, address, &bluetooth);
 		if (pcm && strcmp(open_name, device) != 0) {
@@ -429,25 +301,43 @@ static void run(mg_server *server, outputs *o, unsigned int period)
 			mg_server_mix(server, 0, block, period);
 			nanosleep(&pause, NULL);
 		} else {
-			wait_for_clients(server, recording ? period_ms : 1000);
+			wait_for_clients(server, mg_server_capturing(server)
+						     ? TICK_MS
+						     : 1000);
 		}
 	}
 	if (pcm) {
 		snd_pcm_drop(pcm);
 		snd_pcm_close(pcm);
 	}
-	close_microphone(&mic);
 	free(block);
-	free(heard);
+}
+
+/* Ends the thread of the microphone. False when ALSA holds it: nothing can
+ * end it but the end of the process. */
+static bool end_threads(mg_microphone *mic)
+{
+	double deadline = seconds() + SHUTDOWN_SECONDS;
+
+	while (!mg_microphone_stop(mic)) {
+		struct timespec pause = {0, 5000000L};
+
+		if (seconds() > deadline)
+			return false;
+		nanosleep(&pause, NULL);
+	}
+	return true;
 }
 
 int main(int argc, char **argv)
 {
 	outputs o = {.card = DEVICE_DEFAULT,
 		     .bluetooth = BLUETOOTH_DEFAULT,
-		     .by_address = BLUETOOTH_BY_ADDRESS,
-		     .input = INPUT_DEFAULT,
-		     .input_by_address = BLUETOOTH_INPUT_BY_ADDRESS};
+		     .by_address = BLUETOOTH_BY_ADDRESS};
+	mg_microphone_config input = {.card = INPUT_DEFAULT,
+				      .by_address = BLUETOOTH_INPUT_BY_ADDRESS,
+				      .rate = RATE};
+	mg_microphone *mic;
 	bool bluetooth = true;
 	char path[256];
 	const char *socket_path = mg_proto_path(path, sizeof(path));
@@ -473,10 +363,10 @@ int main(int argc, char **argv)
 			 i + 1 < argc)
 			o.by_address = argv[++i];
 		else if (!strcmp(argv[i], "--input-device") && i + 1 < argc)
-			o.input = argv[++i];
+			input.card = argv[++i];
 		else if (!strcmp(argv[i], "--bluetooth-input-address-pcm") &&
 			 i + 1 < argc)
-			o.input_by_address = argv[++i];
+			input.by_address = argv[++i];
 		else if (!strcmp(argv[i], "--no-bluetooth"))
 			bluetooth = false;
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc)
@@ -503,13 +393,24 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	server = mg_server_create(listener);
-	if (!server)
+	wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	if (!server || wake < 0)
 		return 1;
 	o.bt = bluetooth ? mg_bt_create(NULL) : NULL;
+	input.period = period;
+	input.wake = wake;
+	mic = mg_microphone_create(&input, server, o.bt);
+	if (!mic)
+		return 1;
 	sigaction(SIGINT, &action, NULL);
 	sigaction(SIGTERM, &action, NULL);
 	signal(SIGPIPE, SIG_IGN);
-	run(server, &o, period);
+	run(server, &o, mic, period);
+	if (!end_threads(mic)) {
+		fputs("A PCM does not close: leaving it\n", stderr);
+		_exit(0);
+	}
+	mg_microphone_destroy(mic);
 	mg_bt_destroy(o.bt);
 	mg_server_destroy(server);
 	return 0;

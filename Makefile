@@ -79,11 +79,11 @@ $(BUILD)/%.o: src/%.c $(HEADERS) $(CTUI_DEP) | $(BUILD)
 PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
 ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
 
-DAEMON_SOURCES := src/daemon.c src/server.c src/proto.c src/ring.c src/engine.c src/bluetooth.c
+DAEMON_SOURCES := src/daemon.c src/microphone.c src/pcm.c src/server.c src/proto.c src/ring.c src/engine.c src/bluetooth.c
 
 $(BUILD)/mixer-daemon: $(DAEMON_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -o $@ \
-		$(DAEMON_SOURCES) $(ALSA_LIBS) -lm
+		$(DAEMON_SOURCES) $(ALSA_LIBS) -lm -pthread
 
 $(BUILD)/$(PLUGIN): $(PLUGIN_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -fPIC -DPIC -shared \
@@ -130,7 +130,7 @@ SERVER_SOURCES := src/server.c src/proto.c src/ring.c src/engine.c
 
 $(BUILD)/test_server: tests/test_server.c $(SERVER_SOURCES) include/mixer_gpd/server.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
-		$(LDFLAGS) -o $@ tests/test_server.c $(SERVER_SOURCES) -lm
+		$(LDFLAGS) -o $@ tests/test_server.c $(SERVER_SOURCES) -lm -pthread
 
 $(BUILD)/test_daemon: tests/test_daemon.c src/proto.c src/ring.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
