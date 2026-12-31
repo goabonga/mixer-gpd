@@ -11,9 +11,12 @@ application its own volume and mute. The interface is built on the components of
 
 ## Build
 
-Requires a C17 compiler, GNU make, pkg-config, `alsa-lib`, `ncurses` and
+Requires a C17 compiler, a C++11 compiler, GNU make, pkg-config, `alsa-lib`,
+`ncurses`, `json-c`, [toml11](https://github.com/ToruNiina/toml11) and
 [ctui](https://github.com/goabonga/ctui), found through `ctui.pc` when installed,
-else in `../ctui`. `CTUI_DIR=path` always uses that checkout instead, even when
+else in `../ctui`. The C++ compiler, `json-c` and toml11 only serve the
+[configuration file](#configuration) of `mixer`: `mixer-daemon` and the ALSA plugin
+are C and need neither. `CXX` is `g++`, or `clang++` with `CC=clang`. `CTUI_DIR=path` always uses that checkout instead, even when
 ctui is installed, to develop against a local ctui; it is built on demand.
 Python 3 runs the command line and interface tests.
 
@@ -83,6 +86,26 @@ one raw step: on `DAC1` (88 steps, 1.15 % each) `1%+` moves exactly one. With
 `--card sysdefault:chtrt5645` the default ALSA layer adds to `Speaker` a switch the
 card itself lacks. A control without a volume or without a switch refuses the
 action that does not concern it.
+
+## Configuration
+
+The interface reads `$XDG_CONFIG_HOME/mixer-gpd/config.toml` (by default
+`~/.config/mixer-gpd/config.toml`) when it exists. Values left out keep their
+defaults; an invalid file stops the interface with a message. The commands
+(`--list`, `--get`, `--set` and the others) do not read it.
+
+`[theme]` sets the colours (`foreground`, `background`, `bar`, `dark`, `soft`,
+`inactive`, `text`, `green`, `red`, `yellow`, `info`, `green_bright`,
+`yellow_bright`, `red_bright`, `accent`, `cyan`, `black`), each as an
+xterm-256 index (`-1` is the terminal default), a colour name (`red`,
+`bright_blue`, `default`) or `#RRGGBB`:
+
+```toml
+[theme]
+background = 16
+bar = 17
+accent = "#ff8700"
+```
 
 ## Bluetooth audio devices
 
