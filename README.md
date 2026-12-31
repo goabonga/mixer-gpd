@@ -291,7 +291,8 @@ from `--bluetooth-input-address-pcm` (default `mixer_bluetooth_in`, which
 `99-mixer.conf` defines on top of the `bluetooth` plugin), and the card takes over
 while that device is not there or its microphone cannot be opened. The daemon logs
 `Input: PCM` when it changes. Opening a headset microphone waits for the hands-free
-link, which takes seconds: the applications that play through the daemon wait too.
+link, which takes seconds: the recording starts then, and the applications that play
+through the daemon do not wait for it.
 Nothing else may record from the codec while the daemon holds it.
 
 `make test` exercises the daemon, the plugin loaded by ALSA, the client and the
@@ -335,7 +336,9 @@ make test
 ```
 
 The unit tests run with AddressSanitizer and UndefinedBehaviorSanitizer;
-pass `SANITIZE=` to disable them on platforms that reject them.
+pass `SANITIZE=` to disable them on platforms that reject them. `make clean test
+SANITIZE=thread` runs them with ThreadSanitizer, which checks the threads of the
+daemon.
 
 ## Code quality
 
