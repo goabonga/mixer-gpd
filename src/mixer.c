@@ -373,14 +373,9 @@ int mg_output_next(mg_mixer *m)
 	return set_output(m, MG_OUTPUT_DEVICE, m->devices[next - 2].addr);
 }
 
-int mg_output_set(mg_mixer *m, const char *what)
+/* The address of a device, by its name or its address; NULL for none. */
+static const char *address_of(const mg_mixer *m, const char *what)
 {
-	if (!m->daemon_up)
-		return -ENOTCONN;
-	if (!strcasecmp(what, "auto"))
-		return set_output(m, MG_OUTPUT_AUTO, NULL);
-	if (!strcasecmp(what, "card"))
-		return set_output(m, MG_OUTPUT_CARD, NULL);
 	for (size_t i = 0; i < m->device_count; i++) {
 		const char *full = m->device_names[i];
 
@@ -388,10 +383,23 @@ int mg_output_set(mg_mixer *m, const char *what)
 		    !strcasecmp(what, m->devices[i].name) ||
 		    !strcasecmp(what, full) ||
 		    !strcasecmp(what, full + strlen("Bluetooth ")))
-			return set_output(m, MG_OUTPUT_DEVICE,
-					  m->devices[i].addr);
+			return m->devices[i].addr;
 	}
-	return -ENOENT;
+	return NULL;
+}
+
+int mg_output_set(mg_mixer *m, const char *what)
+{
+	const char *address;
+
+	if (!m->daemon_up)
+		return -ENOTCONN;
+	if (!strcasecmp(what, "auto"))
+		return set_output(m, MG_OUTPUT_AUTO, NULL);
+	if (!strcasecmp(what, "card"))
+		return set_output(m, MG_OUTPUT_CARD, NULL);
+	address = address_of(m, what);
+	return address ? set_output(m, MG_OUTPUT_DEVICE, address) : -ENOENT;
 }
 
 /* Index of the Bluetooth device whose microphone was chosen, or -1. */
@@ -453,21 +461,14 @@ int mg_input_next(mg_mixer *m)
 
 int mg_input_set(mg_mixer *m, const char *what)
 {
+	const char *address;
+
 	if (!m->daemon_up)
 		return -ENOTCONN;
 	if (!strcasecmp(what, "card"))
 		return set_input(m, MG_INPUT_CARD, NULL);
-	for (size_t i = 0; i < m->device_count; i++) {
-		const char *full = m->device_names[i];
-
-		if (!strcasecmp(what, m->devices[i].addr) ||
-		    !strcasecmp(what, m->devices[i].name) ||
-		    !strcasecmp(what, full) ||
-		    !strcasecmp(what, full + strlen("Bluetooth ")))
-			return set_input(m, MG_INPUT_DEVICE,
-					 m->devices[i].addr);
-	}
-	return -ENOENT;
+	address = address_of(m, what);
+	return address ? set_input(m, MG_INPUT_DEVICE, address) : -ENOENT;
 }
 
 bool mg_output_level(const mg_mixer *m, double *rms_db, double *peak_db,
