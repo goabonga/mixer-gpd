@@ -3,6 +3,7 @@
 """What the daemon plays and records, sample by sample, on PCMs that can be slow, stuck or refused (tests/stub_pcm.c), and the mixer that
 commands it."""
 import array
+import concurrent.futures
 import contextlib
 import ctypes
 import fcntl
@@ -648,7 +649,9 @@ def test_interface():
 
 
 if __name__ == '__main__':
-    for name, function in sorted(globals().items()):
-        if name.startswith('test_'):
-            function()
+    # mostly waiting, each on a daemon of its own
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for result in [pool.submit(function) for name, function in sorted(globals().items())
+                       if name.startswith('test_')]:
+            result.result()
     print('streams: outputs of applications, slow, stuck, failing and several outputs, slow and stuck microphones, commands and interface passed')
