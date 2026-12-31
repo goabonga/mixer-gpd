@@ -6,7 +6,7 @@
 
 Audio mixer for the GPD Pocket (`chtrt5645` sound card): the `mixer` terminal
 interface and command line, and `mixer-daemon`, a mixing daemon that gives each
-application its own volume and mute. The interface is built on the components of
+application its own volume, mute and output. The interface is built on the components of
 [ctui](https://github.com/goabonga/ctui).
 
 ## Build
@@ -43,6 +43,7 @@ mixer --demo                    # no hardware, nothing written
 mixer --list                    # the controls
 mixer --get Speaker             # "41 on"
 mixer --set Speaker 5%+         # change a control, then print it like --get
+mixer --app mpv-1 --set-output card   # where one application plays
 mixer --dump-config             # the default configuration file
 mixer --check-config            # validate the configuration file
 mixer --version
@@ -58,7 +59,8 @@ percentage and state (`ON`, `MUTED`); the frame of the selected control is lit.
 selected. The controls of the card stay in place; the applications of the daemon are
 a list of their own under an *Applications* heading (after a blank row), and the only
 one that scrolls (with a scrollbar). A terminal too short for both scrolls them as one
-list.
+list. The frame of an application has a second row, a select box with its
+[output](#an-output-per-application).
 
 | Key | Action |
 | --- | --- |
@@ -67,7 +69,7 @@ list.
 | + / Right | volume up 5 % |
 | - / Left | volume down 5 % |
 | m | mute or unmute |
-| o | on the Output page, choose where the daemon plays: automatic, the card, each Bluetooth device; on the Input page, which microphone it records: the card or a Bluetooth device |
+| o | on the Output page, choose where the daemon plays: automatic, the card, each Bluetooth device; on the Input page, which microphone it records: the card or a Bluetooth device; with an application selected, open the select box of its output |
 | Space | flip the *Ext Spk* checkbox of the `Speaker` frame |
 | Ctrl-L | redraw |
 | F1 / ? | show the keyboard shortcuts |
@@ -77,7 +79,8 @@ These are the default keys; the [configuration](#configuration) changes them.
 `F1` or `?` lists the shortcuts with the keys in use. The same keys, `Esc`, `Enter`,
 `q` or a click on the close button of the list close it, and the arrows, `PageUp`,
 `PageDown` and the mouse wheel scroll it; the other keys do nothing while it is
-shown. Since the interface listens to the mouse, selecting text in the terminal
+shown. A click on the select box of an application opens it. Since the interface
+listens to the mouse, selecting text in the terminal
 usually needs `Shift` held.
 
 The header shows a speaker icon and the two pages. The status bar shows `mixer-gpd`
@@ -129,7 +132,7 @@ value.
 | `volume_up` | `+`, `Right` | volume up 5 % |
 | `volume_down` | `-`, `Left` | volume down 5 % |
 | `mute` | `m` | mute or unmute |
-| `device` | `o` | choose where the daemon plays, or the microphone it records |
+| `device` | `o` | choose where the daemon plays, the microphone it records, or the output of the application selected |
 | `checkbox` | `Space` | flip the *Ext Spk* checkbox |
 | `redraw` | `Ctrl+L` | redraw |
 
@@ -138,7 +141,8 @@ A shortcut is a printable character (`q`, `+`), `Ctrl+A` to `Ctrl+Z`, `F1` to
 `Enter`, `Tab`, `Space`, `Backspace` or `Delete`. An empty list disables an
 action, except `quit`; a key cannot be bound to two actions. The terminal keeps
 `Ctrl+C` (which quits), `Ctrl+Z`, `Ctrl+S` and `Ctrl+Q` for itself. The keys of
-`device` are the ones shown in brackets at the right of the title of a page.
+`device` are the ones shown in brackets at the right of the title of a page, or
+before the output of the application selected.
 
 ```toml
 [keybindings]
@@ -216,7 +220,8 @@ IN captures from an ALSA PCM (48 kHz, 16-bit stereo, mono as a fallback): the
 `mixer-daemon` and so follows the microphone chosen, else `plughw:` of the card. An
 existing capture can make the device busy; choose another PCM with
 `--input-device PCM`. OUT shows the level of the mix of the daemon when it
-answers, else the ALSA capture PCM given with `--output-monitor PCM` (a playback
+answers (of the loudest output when it plays on several: they are heard apart, so
+they are not added up), else the ALSA capture PCM given with `--output-monitor PCM` (a playback
 PCM alone cannot be monitored). Without either it says why OUT is unavailable.
 `--no-meters` disables the capture and `--audio-info` prints the resolved sources
 without opening any hardware.
@@ -228,20 +233,20 @@ opens the card, mixes their streams and applies a volume and a mute to each:
 
 ```
 application -> default -> plug -> mixer plugin --(shared memory)--> mixer-daemon -> card
-mixer <--socket--> mixer-daemon (list, volume, mute, OUT level)
+mixer <--socket--> mixer-daemon (list, volume, mute, outputs, OUT level)
 ```
 
 - The `mixer` plugin connects each stream to the daemon when it is prepared;
   `plug` converts the rate, channels and format to 48 kHz, S16_LE, stereo.
 - The daemon names each application after its process, `mpg123-1`, `mpg123-2` (the
-  smallest free number). Volume and mute are kept by name while the daemon runs: a
-  stream coming back with the same name finds its settings again.
+  smallest free number). Volume, mute and output are kept by name while the daemon
+  runs: a stream coming back with the same name finds its settings again.
 - The volume is a gain from -50 dB at 1 % to 0 dB at 100 %, silence at 0, with a
   ramp against clicks. The daemon opens the card when something plays and releases
   it two seconds after the last stream: no other program may hold it while playing.
   If the card cannot be opened it drains the streams at the real rate and retries
   every second, so applications are never stuck.
-- Speaker and Headphone remain one destination for every stream: the codec has one
+- Speaker and Headphone remain one destination for the streams of the card: the codec has one
   audio path, chosen by the switches of the mixer. Whoever can open the socket may
   connect: mode `0660`, group `audio`. The daemon does not resample between
   applications: `plug` converts upstream; a stream opened on `hw:` bypasses it.
@@ -285,6 +290,33 @@ automatic. The card is played on whatever the devices do. One device is opened a
 bluetooth-gpd); while that device is not ready, or its PCM cannot be opened, the
 card takes over.
 
+### An output per application
+
+An application plays where the daemon does, its *default* output, or on an output of
+its own: the card, or one Bluetooth device. Several outputs are then open at the same
+time, each played by a thread of its own, so that a headset that is slow to open or that
+stalls interrupts neither the others nor the applications they play.
+
+- In the interface, select the application on the Input page and press `o`, or click on
+  its select box. The box lists `Default`, `Card` and the devices connected: `Up`,
+  `Down`, `Home` and `End` move, `Enter` or `Space` choose, `Esc` or a click elsewhere
+  close it and change nothing.
+- `mixer --app NAME --get-output` prints the output of an application, named as in
+  `mixer --list`, and `mixer --app NAME --set-output default|card|DEVICE` sets it, a
+  device as above.
+- A device that is not ready, or whose PCM fails, leaves its applications on the card,
+  shown as `<device> (on Card)`, and they go back to it by themselves when it is ready
+  again. In the box, a device that is gone is marked `(absent)`.
+- The applications sent to the same device share it, whether they name it or follow the
+  default: a device is opened once, and `bluetooth-daemon` takes one stream for each.
+- An application is heard on one output at a time. A Bluetooth device is heard later than
+  the card, and two devices are not in step with each other.
+- The choice is kept like the volume, until the daemon stops. The daemon logs
+  `Output of NAME: PCM` when an application with an output of its own changes of PCM.
+  With a daemon of an older version, there is no select box and the command fails.
+
+### The microphone
+
 Applications that record through the `mixer` plugin (the default capture) get the
 microphone from the daemon, which reads `--input-device` (default
 `plughw:CARD=chtrt5645,DEV=0`) while any of them records, shares it between them, and
@@ -302,7 +334,8 @@ Nothing else may record from the codec while the daemon holds it.
 units with a sound card replaced by the `null` PCM, and the switching to Bluetooth, the
 choice of the output and of the microphone (files as microphones) against a fake
 `bluetooth-daemon`; `tests/stub_pcm.c` stands for outputs and microphones that are slow
-to open, stuck or failing, and records what they play; the routing, the sound on the Pocket itself and
+to open, stuck or failing, and records what they play, to check that each application is
+heard on its output and only there; the routing, the sound on the Pocket itself and
 real headsets are not covered by it.
 
 ## Card state
