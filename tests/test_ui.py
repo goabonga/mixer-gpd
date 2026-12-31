@@ -8,6 +8,7 @@ import re
 import select
 import struct
 import subprocess
+import tempfile
 import termios
 import time
 
@@ -21,18 +22,81 @@ def read_for(master, output, seconds=.3):
             output.extend(os.read(master, 65536))
 
 
-def session(term):
+def session(term, home):
+    """The interface in a pseudo-terminal, reading its configuration under home."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
     unicode_locale = term == 'xterm-256color'
     process = subprocess.Popen([MIXER, '--demo'], stdin=slave, stdout=slave, stderr=slave,
-                               env=dict(os.environ, TERM=term, LC_ALL='C.UTF-8' if unicode_locale else 'C'))
+                               env=dict(os.environ, TERM=term, XDG_CONFIG_HOME=home,
+                                        LC_ALL='C.UTF-8' if unicode_locale else 'C'))
     os.close(slave)
     return master, process
 
 
-def drive(term):
-    master, process = session(term)
+def configure(home, text):
+    os.makedirs(os.path.join(home, 'mixer-gpd'), exist_ok=True)
+    with open(os.path.join(home, 'mixer-gpd', 'config.toml'), 'w') as file:
+        file.write(text)
+
+
+def finish(master, process, output, keys=b'q'):
+    """Sends keys, which end the interface, and returns the exit status; output holds everything it wrote."""
+    os.write(master, keys)
+    status = process.wait(timeout=3)
+    while select.select([master], [], [], .05)[0]:
+        try:
+            output.extend(os.read(master, 65536))
+        except OSError:
+            break
+    return status
+
+
+def stop(master, process):
+    if process.poll() is None:
+        process.kill()
+        process.wait()
+    os.close(master)
+
+
+def theme(home):
+    """The [theme] table sets the colours: here the bar and the selected frame."""
+    output = bytearray()
+    master, process = session('xterm-256color', home)
+    try:
+        read_for(master, output)
+        assert finish(master, process, output) == 0
+        assert b'48;5;17m' not in output and b'38;5;201m' not in output
+    finally:
+        stop(master, process)
+    configure(home, '[theme]\nbar = 17\naccent = 201\n')
+    output = bytearray()
+    master, process = session('xterm-256color', home)
+    try:
+        read_for(master, output)
+        assert finish(master, process, output) == 0
+        assert b'48;5;17m' in output, 'colour of the bars'
+        assert b'38;5;201m' in output, 'colour of the selected frame'
+    finally:
+        stop(master, process)
+
+
+def invalid_configuration(home):
+    """A file that is not valid stops the interface with a message."""
+    configure(home, '[colours]\n')
+    output = bytearray()
+    master, process = session('xterm-256color', home)
+    try:
+        assert finish(master, process, output, b'') == 1
+        assert b'Invalid configuration: ' in output
+        assert b'config.toml: colours: unknown configuration table' in output
+        assert b'Signal' not in output
+    finally:
+        stop(master, process)
+
+
+def drive(term, home):
+    master, process = session(term, home)
     output = bytearray()
     try:
         read_for(master, output)
@@ -118,5 +182,9 @@ def drive(term):
 
 if __name__ == '__main__':
     for terminal in ('xterm-256color', 'vt100'):
-        drive(terminal)
-    print('ui: tabs, signal bars, gauges, keys, applications and resize passed')
+        with tempfile.TemporaryDirectory() as directory:
+            drive(terminal, directory)
+    for check in (theme, invalid_configuration):
+        with tempfile.TemporaryDirectory() as directory:
+            check(directory)
+    print('ui: tabs, signal bars, gauges, keys, applications, resize and configuration passed')

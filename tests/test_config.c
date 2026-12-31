@@ -1,0 +1,167 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Chris <goabonga@pm.me> */
+
+/* The configuration file: where it is read, its theme and its errors. */
+
+#include "check.h"
+
+#include "mixer_gpd/config.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static char home[] = "/tmp/mixer-gpd-config-XXXXXX";
+static char folder[256];
+static char path[320];
+
+/* Loads a configuration file holding text. */
+static bool load(const char *text, mg_config *c, char *error, size_t cap)
+{
+	FILE *f = fopen(path, "w");
+
+	mg_config_default(c);
+	if (!f)
+		return false;
+	fputs(text, f);
+	fclose(f);
+	return mg_config_load(c, error, cap);
+}
+
+static void test_defaults(void)
+{
+	mg_config c;
+	ctui_palette palette = ctui_palette_default();
+
+	mg_config_default(&c);
+	CHECK(c.foreground == -1 && c.background == -1);
+	CHECK(memcmp(&c.palette, &palette, sizeof(palette)) == 0);
+	CHECK(c.path[0] == '\0');
+}
+
+static void test_missing_file(void)
+{
+	mg_config c;
+	char error[256] = "";
+
+	unlink(path);
+	CHECK(mg_config_load(&c, error, sizeof(error)));
+	CHECK(c.path[0] == '\0');
+	CHECK(c.background == -1);
+}
+
+static void test_home(void)
+{
+	mg_config c;
+	char error[256] = "";
+	char parent[300];
+	char moved[320];
+	char expected[340];
+
+	/* without XDG_CONFIG_HOME the file is under ~/.config */
+	unsetenv("XDG_CONFIG_HOME");
+	setenv("HOME", home, 1);
+	CHECK(mg_config_load(&c, error, sizeof(error)));
+	CHECK(c.path[0] == '\0');
+	snprintf(parent, sizeof(parent), "%s/.config", home);
+	snprintf(moved, sizeof(moved), "%s/mixer-gpd", parent);
+	snprintf(expected, sizeof(expected), "%s/config.toml", moved);
+	CHECK(mkdir(parent, 0700) == 0);
+	CHECK(rename(folder, moved) == 0);
+	CHECK(mg_config_load(&c, error, sizeof(error)));
+	CHECK(strcmp(c.path, expected) == 0);
+	CHECK(c.palette.bar == 17);
+	/* a relative directory is not looked in */
+	setenv("HOME", "somewhere", 1);
+	CHECK(mg_config_load(&c, error, sizeof(error)));
+	CHECK(c.path[0] == '\0');
+	unlink(expected);
+	rmdir(moved);
+	rmdir(parent);
+}
+
+static void test_theme(void)
+{
+	mg_config c;
+	char error[256] = "";
+
+	CHECK(load("[theme]\nbar = 17\naccent = \"#ff0000\"\n"
+		   "background = \"bright_blue\"\nforeground = \"default\"\n",
+		   &c, error, sizeof(error)));
+	CHECK(strcmp(c.path, path) == 0);
+	CHECK(c.palette.bar == 17);
+	CHECK(c.palette.accent == 196);
+	CHECK(c.background == 12);
+	CHECK(c.foreground == -1);
+	/* what is left out keeps its default */
+	CHECK(c.palette.green == ctui_palette_default().green);
+}
+
+static void test_errors(void)
+{
+	static const struct {
+		const char *text;
+		const char *message;
+	} cases[] = {
+	    {"[theme]\nbar = 256\n", "bar: expected -1..255"},
+	    {"[theme]\nbar = -2\n", "bar: expected -1..255"},
+	    {"[theme]\nbar = \"#12345\"\n", "bar: expected -1..255"},
+	    {"[theme]\nbar = \"#12345g\"\n", "bar: expected -1..255"},
+	    {"[theme]\nbar = \"pink\"\n", "bar: expected -1..255"},
+	    {"[theme]\nbar = 1.5\n", "bar: expected -1..255"},
+	    {"[theme]\nglow = 1\n", "glow: unknown theme color"},
+	    {"theme = 1\n", "theme: expected a table"},
+	    {"[colours]\n", "colours: unknown configuration table"},
+	    {"[theme\n", path},
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		mg_config c;
+		char error[512] = "";
+		bool ok = load(cases[i].text, &c, error, sizeof(error));
+
+		CHECK(!ok);
+		CHECK(strstr(error, cases[i].message) != NULL);
+		/* a refused file leaves the defaults */
+		CHECK(c.palette.bar == ctui_palette_default().bar);
+		if (ok || !strstr(error, cases[i].message))
+			fprintf(stderr, "  case %zu: %s\n", i, error);
+	}
+}
+
+static void test_unreadable(void)
+{
+	mg_config c;
+	char error[512] = "";
+
+	/* a directory in place of the file */
+	unlink(path);
+	CHECK(mkdir(path, 0700) == 0);
+	CHECK(!mg_config_load(&c, error, sizeof(error)));
+	CHECK(strstr(error, "expected a regular config file") != NULL);
+	rmdir(path);
+}
+
+int main(void)
+{
+	char error[256];
+	mg_config c;
+
+	if (!mkdtemp(home))
+		return 1;
+	snprintf(folder, sizeof(folder), "%s/mixer-gpd", home);
+	snprintf(path, sizeof(path), "%s/config.toml", folder);
+	mkdir(folder, 0700);
+	setenv("XDG_CONFIG_HOME", home, 1);
+	test_defaults();
+	test_missing_file();
+	test_theme();
+	test_errors();
+	test_unreadable();
+	CHECK(load("[theme]\nbar = 17\n", &c, error, sizeof(error)));
+	test_home();
+	rmdir(home);
+	return check_finish(
+	    "config: location, theme, colours and refused files");
+}

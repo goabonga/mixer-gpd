@@ -10,6 +10,8 @@ WERROR  ?= -Werror
 CFLAGS  += -std=c17 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 CXXFLAGS ?= -O2
 CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
+# The C++ runtime of the toml11 bridge, for the tests linked by $(CC).
+CXXLIBS ?= -lstdc++
 CPPFLAGS += -D_GNU_SOURCE
 PREFIX  ?= /usr/local
 SYSCONFDIR ?= /etc
@@ -91,7 +93,7 @@ $(BUILD):
 	mkdir -p $@
 
 # Unit tests, built with the address and undefined behaviour sanitizers.
-test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth ## Build and run the unit tests.
+test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_server $(BUILD)/test_daemon $(BUILD)/mixer-daemon $(BUILD)/test_plugin $(BUILD)/$(PLUGIN) $(BUILD)/test_client $(BUILD)/test_route_switch $(BUILD)/test_mixer $(BUILD)/test_state $(BUILD)/test_meter $(BUILD)/mixer $(BUILD)/test_routing $(BUILD)/test_bluetooth $(BUILD)/test_config ## Build and run the unit tests.
 	$(BUILD)/test_ring
 	$(BUILD)/test_engine
 	$(BUILD)/test_proto
@@ -104,6 +106,7 @@ test: $(BUILD)/test_ring $(BUILD)/test_engine $(BUILD)/test_proto $(BUILD)/test_
 	$(BUILD)/test_state
 	$(BUILD)/test_meter
 	$(BUILD)/test_bluetooth
+	$(BUILD)/test_config
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_cli.py
 	MIXER_BIN=$(BUILD)/mixer $(PYTHON) -I tests/test_ui.py
 	$(BUILD)/test_routing
@@ -165,6 +168,13 @@ $(BUILD)/test_bluetooth: tests/test_bluetooth.c src/bluetooth.c include/mixer_gp
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_bluetooth.c src/bluetooth.c
 
+CONFIG_SOURCES := src/config.c $(BUILD)/toml_bridge.o
+
+$(BUILD)/test_config: tests/test_config.c $(CONFIG_SOURCES) $(HEADERS) $(CTUI_DEP) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CTUI_CFLAGS) $(NCURSES_CFLAGS) $(JSON_CFLAGS) $(SAN_FLAGS) \
+		$(LDFLAGS) -o $@ tests/test_config.c $(CONFIG_SOURCES) \
+		$(CTUI_LIBS) $(NCURSES_LIBS) $(JSON_LIBS) $(CXXLIBS)
+
 $(BUILD)/test_routing: tests/test_routing.c routing/99-mixer.conf | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(SAN_FLAGS) \
 		$(LDFLAGS) -o $@ tests/test_routing.c $(ALSA_LIBS)
@@ -221,6 +231,7 @@ help: ## Show the targets and the build options.
 		'CXXFLAGS' 'C++ compiler flags (default: -O2 plus the required C++11 flags).' \
 		'CPPFLAGS' 'Preprocessor flags; -D_GNU_SOURCE is added.' \
 		'LDFLAGS' 'Linker flags.' \
+		'CXXLIBS' 'C++ runtime of the tests linked by CC (default: -lstdc++).' \
 		'WERROR' 'Flag turning warnings into errors (default: -Werror; empty keeps them warnings).' \
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
 		'CTUI_DIR' 'ctui checkout to build against (default: the installed ctui, else ../ctui).' \
