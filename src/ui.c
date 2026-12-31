@@ -65,10 +65,8 @@ static void header(int page)
 	    {NULL, NULL, "Input", true, false},
 	};
 	/* a speaker icon (Nerd Font) in UTF-8 locales, a tag otherwise */
-	ctui_tabbar bar = {
-	    ctui_theme_unicode() ? "\357\200\250" : "[v]", tabs, 2,
-	    (size_t)page,
-	    COLS >= 76 ? "+/- volume  m mute  o output/input  q quit" : NULL};
+	ctui_tabbar bar = {ctui_theme_unicode() ? "\357\200\250" : "[v]", tabs,
+			   2, (size_t)page, NULL};
 
 	ctui_tabbar_draw(0, &bar);
 	body();
