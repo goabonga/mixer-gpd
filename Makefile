@@ -80,7 +80,7 @@ $(BUILD)/%.o: src/%.c $(HEADERS) $(CTUI_DEP) | $(BUILD)
 PLUGIN_SOURCES := src/plugin.c src/proto.c src/ring.c
 ALSA_PLUGIN_DIR ?= $(PREFIX)/lib/alsa-lib
 
-DAEMON_SOURCES := src/daemon.c src/microphone.c src/pcm.c src/server.c src/proto.c src/ring.c src/engine.c src/bluetooth.c
+DAEMON_SOURCES := src/daemon.c src/microphone.c src/outputs.c src/pcm.c src/server.c src/proto.c src/ring.c src/engine.c src/bluetooth.c
 
 $(BUILD)/mixer-daemon: $(DAEMON_SOURCES) $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALSA_CFLAGS) $(LDFLAGS) -o $@ \

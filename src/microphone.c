@@ -136,6 +136,7 @@ static void open_line(mg_microphone *m, const char *name, bool bluetooth,
 		      double now)
 {
 	mg_pcm_config config = {.device = name,
+				.capture = true,
 				.rate = m->config.rate,
 				.period = m->config.period,
 				.wake = m->config.wake,

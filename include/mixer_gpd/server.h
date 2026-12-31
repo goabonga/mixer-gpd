@@ -28,8 +28,28 @@ void mg_server_destroy(mg_server *server);
 /* Handles pending connections and messages without blocking. */
 void mg_server_service(mg_server *server);
 
-/* Outputs are numbered from 0, where every player starts. */
+/* Outputs are numbered from 0, where every player starts: a caller that does
+ * not mix 0 lets them wait there until it attaches them to an output. */
 #define MG_SERVER_OUTPUTS 16
+
+typedef struct {
+	unsigned int slot; /* designates it, until the next service */
+	bool running;	   /* started, and has not stopped */
+	unsigned int output;
+} mg_server_player;
+
+/* Fills players (at most max) and returns how many. */
+unsigned int mg_server_players(const mg_server *server,
+			       mg_server_player *players, unsigned int max);
+
+/* From now on, output mixes the player of a slot. */
+void mg_server_attach(mg_server *server, unsigned int slot,
+		      unsigned int output);
+unsigned int mg_server_player_output(const mg_server *server,
+				     unsigned int slot);
+
+/* Every player of an output goes back to 0. */
+void mg_server_detach(mg_server *server, unsigned int output);
 
 /*
  * Mixes frames of every running player of an output into out (S16 stereo);
@@ -66,7 +86,7 @@ unsigned int mg_server_capturing(const mg_server *server);
 void mg_server_capture_feed(mg_server *server, const int16_t *frames,
 			    uint32_t count);
 
-/* Reported to controllers: whether the daemon holds the sound card. */
+/* Reported to controllers: whether the daemon holds an output open. */
 void mg_server_set_output_open(mg_server *server, bool open);
 
 /*

@@ -550,6 +550,46 @@ unsigned int mg_server_running(const mg_server *s)
 	return n;
 }
 
+unsigned int mg_server_players(const mg_server *s, mg_server_player *players,
+			       unsigned int max)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < CLIENTS_MAX && n < max; i++) {
+		const client *c = &s->clients[i];
+
+		if (!live_player(c))
+			continue;
+		players[n++] = (mg_server_player){
+		    .slot = i,
+		    .running = atomic_load(&c->ring->running) != 0,
+		    .output = c->output};
+	}
+	return n;
+}
+
+void mg_server_attach(mg_server *s, unsigned int slot, unsigned int output)
+{
+	pthread_mutex_lock(&s->lock);
+	s->clients[slot].output = output;
+	pthread_mutex_unlock(&s->lock);
+}
+
+unsigned int mg_server_player_output(const mg_server *s, unsigned int slot)
+{
+	return s->clients[slot].output;
+}
+
+void mg_server_detach(mg_server *s, unsigned int output)
+{
+	pthread_mutex_lock(&s->lock);
+	for (int i = 0; i < CLIENTS_MAX; i++)
+		if (live_player(&s->clients[i]) &&
+		    s->clients[i].output == output)
+			s->clients[i].output = 0;
+	pthread_mutex_unlock(&s->lock);
+}
+
 void mg_server_set_output_open(mg_server *s, bool open)
 {
 	s->output_open = open;
