@@ -512,6 +512,37 @@ int mg_app_output_set(mg_mixer *m, size_t index, const char *what)
 	return 0;
 }
 
+size_t mg_app_outputs(const mg_mixer *m, size_t index,
+		      mg_app_output outputs[MG_APP_OUTPUTS_MAX], size_t *chosen)
+{
+	const mg_route_info *route = app_route(m, index);
+	size_t n = 0;
+
+	if (!route)
+		return 0;
+	outputs[n++] = (mg_app_output){"Default", "default"};
+	outputs[n++] = (mg_app_output){"Card", "card"};
+	*chosen = route->mode == MG_OUTPUT_CARD ? 1 : 0;
+	for (size_t i = 0; i < m->device_count; i++, n++) {
+		if (route->mode == MG_OUTPUT_DEVICE &&
+		    !strcasecmp(m->devices[i].addr, route->addr))
+			*chosen = n;
+		snprintf(outputs[n].label, sizeof(outputs[n].label), "%s",
+			 device_label(m, m->devices[i].addr));
+		snprintf(outputs[n].what, sizeof(outputs[n].what), "%s",
+			 m->devices[i].addr);
+	}
+	if (route->mode == MG_OUTPUT_DEVICE && !*chosen) {
+		*chosen = n;
+		snprintf(outputs[n].label, sizeof(outputs[n].label),
+			 "%s (absent)", device_label(m, route->addr));
+		snprintf(outputs[n].what, sizeof(outputs[n].what), "%s",
+			 route->addr);
+		n++;
+	}
+	return n;
+}
+
 /* Index of the Bluetooth device whose microphone was chosen, or -1. */
 static long chosen_microphone(const mg_mixer *m)
 {

@@ -9,7 +9,7 @@ static const mg_config *bound;
 static mg_config defaults;
 static ctui_help_entry general[4];
 static ctui_help_entry pages[4];
-static ctui_help_entry controls[6];
+static ctui_help_entry controls[7];
 static const ctui_help_group groups[] = {
     {"General", general, COUNT(general)},
     {"Pages", pages, COUNT(pages)},
@@ -53,6 +53,7 @@ void mg_help_open(mg_help *help)
 	controls[3] = entry(MG_ACT_VOLUME_DOWN, "Volume down 5 %");
 	controls[4] = entry(MG_ACT_MUTE, "Mute or unmute");
 	controls[5] = entry(MG_ACT_CHECKBOX, "Ext Spk checkbox");
+	controls[6] = entry(MG_ACT_DEVICE, "Application output");
 	ctui_helpview_init(&help->view, groups, COUNT(groups));
 	help->view.title = "Keyboard shortcuts";
 	help->open = true;

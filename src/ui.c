@@ -27,6 +27,10 @@
 #define SIGNAL_ROWS 4
 #define FIRST_ROW 7
 #define ROWS_PER_CONTROL 3
+#define SELECT_ROW 2	  /* of the output, in the frame of an application */
+#define SELECT_COLUMNS 60 /* its widest, label included */
+#define SELECT_TITLE_MAX (sizeof(((mg_binding *)0)->label) + 16)
+#define APP_NAME_MAX 64
 #define PERCENT_COLUMNS 5
 #define STATE_COLUMNS 8
 #define HEADING_ROWS 2 /* a blank row, then the heading */
@@ -172,7 +176,8 @@ typedef struct {
 	/* "Ext Spk" is a checkbox in the frame of "Speaker", not a control */
 	bool has_ext;
 	size_t ext_index;
-	size_t speaker; /* item of the frame holding the checkbox */
+	size_t speaker;	  /* item of the frame holding the checkbox */
+	bool app_outputs; /* the daemon knows the outputs of the applications */
 } page_list;
 
 /* The controls shown on a page; the players follow the capture controls. */
@@ -200,11 +205,30 @@ static void collect(mg_mixer *m, int page, page_list *list, char *notice,
 		}
 		if (c.direction == MG_OUTPUT && !strcmp(c.name, "Speaker"))
 			list->speaker = list->count;
-		if (c.direction == MG_APP && !list->apps++)
+		if (c.direction == MG_APP && !list->apps++) {
+			char label[MG_OUTPUT_LABEL_MAX];
+
 			list->first_app = list->count;
+			list->app_outputs =
+			    mg_app_output_label(m, i, label, sizeof(label)) ==
+			    0;
+		}
 		list->indices[list->count++] = i;
 	}
 }
+
+/* The select box of an application, open: it lists the outputs there were when
+ * it opened. */
+typedef struct {
+	bool open;
+	char app[APP_NAME_MAX];
+	mg_app_output outputs[MG_APP_OUTPUTS_MAX];
+	const char *labels[MG_APP_OUTPUTS_MAX];
+	char title[SELECT_TITLE_MAX];
+	ctui_field field;
+	ctui_form form;
+	ctui_rect area; /* where it was drawn */
+} output_box;
 
 typedef struct {
 	mg_mixer *mixer;
@@ -217,6 +241,13 @@ typedef struct {
 	ctui_meter out_meter;
 	size_t selected[2];
 	size_t scroll[2]; /* first visible control of the scrolling list */
+	output_box box;
+	/* the closed select boxes drawn, for the mouse */
+	struct {
+		size_t item;
+		int row;
+	} selects[CONTROLS_MAX];
+	size_t select_count;
 	int page;
 	char notice[160];
 	int result;
@@ -233,17 +264,90 @@ static void draw_scrollbar(int y, int x, int height, size_t count,
 	ctui_scrollbar_draw(&bar, false);
 }
 
-/* Rows of the frame of item i: the one holding a checkbox has one more. */
+static bool has_select(const page_list *list, size_t i)
+{
+	return list->app_outputs && i >= list->first_app;
+}
+
+/* Rows of the frame of item i: one more for a checkbox, or for the output of
+ * an application. */
 static int item_rows(const page_list *list, size_t i)
 {
-	return ROWS_PER_CONTROL + (list->has_ext && i == list->speaker ? 1 : 0);
+	return ROWS_PER_CONTROL +
+	       ((list->has_ext && i == list->speaker) || has_select(list, i));
+}
+
+static int select_width(void)
+{
+	return COLS - 8 < SELECT_COLUMNS ? COLS - 8 : SELECT_COLUMNS;
+}
+
+/* A select box of one row, with the keys that open it in its label when there
+ * is room for them. */
+static void make_select(const ui_state *u, ctui_form *form, ctui_field *field,
+			char title[SELECT_TITLE_MAX], bool keys)
+{
+	const mg_binding *key = &u->settings->bindings[MG_ACT_DEVICE];
+	ctui_rect label;
+	ctui_rect control;
+
+	snprintf(title, SELECT_TITLE_MAX, "[%s] Output", key->label);
+	field->label = title;
+	ctui_form_init(form, field, 1);
+	if (!keys || !key->count ||
+	    !ctui_form_slot(form, 0, select_width(), &label, &control))
+		snprintf(title, SELECT_TITLE_MAX, "Output");
+}
+
+/* The output of an application, in its frame. */
+static void draw_output(ui_state *u, size_t item, size_t index, int row,
+			bool lit)
+{
+	char label[MG_OUTPUT_LABEL_MAX];
+	char title[SELECT_TITLE_MAX];
+	const char *option = label;
+	ctui_field field = ctui_field_select(title, &option, 1, 0);
+	ctui_form form;
+
+	if (mg_app_output_label(u->mixer, index, label, sizeof(label)) < 0)
+		return;
+	make_select(u, &form, &field, title, lit);
+	form.blurred = true;
+	ctui_form_draw(&form, row, 4, select_width(), 1);
+	body();
+	u->selects[u->select_count].item = item;
+	u->selects[u->select_count++].row = row;
+}
+
+/* The open box over the page, higher than its row when the screen ends too
+ * soon below. */
+static void draw_box(ui_state *u, size_t sel)
+{
+	output_box *box = &u->box;
+	int height = (int)box->field.option_count + 3;
+	int row = FIRST_ROW;
+
+	if (!box->open)
+		return;
+	for (size_t i = 0; i < u->select_count; i++)
+		if (u->selects[i].item == sel)
+			row = u->selects[i].row;
+	if (row > LINES - 1 - height)
+		row = LINES - 1 - height;
+	if (row < 0)
+		row = 0;
+	/* it may not be on its own row any more */
+	mvhline(row, 4, ' ', COLS - 8);
+	box->area = (ctui_rect){row, 4, height, select_width()};
+	ctui_form_draw(&box->form, row, 4, box->area.width, height);
+	body();
 }
 
 /* One control in a frame of its own, titled by its name; the frame of the
  * selected control is lit. ext is the checkbox it holds, on a row of its own.
  */
 static void draw_control(const mg_control *c, const mg_control *ext, int y,
-			 bool lit)
+			 int rows, bool lit)
 {
 	int x = 2;
 	int w = COLS - 4;
@@ -253,8 +357,7 @@ static void draw_control(const mg_control *c, const mg_control *ext, int y,
 
 	if (width > BAR_MAX)
 		width = BAR_MAX;
-	ctui_frame_draw(y, x, ROWS_PER_CONTROL + (ext ? 1 : 0), w, lit, false,
-			c->name);
+	ctui_frame_draw(y, x, rows, w, lit, false, c->name);
 	if (c->status)
 		state = c->switch_available && c->muted ? "MUTED" : c->status;
 	else if (c->switch_available)
@@ -315,9 +418,7 @@ static void draw_controls(ui_state *u, const page_list *list, size_t sel)
 		has_ext = true;
 	/* the card controls stay in place when the players keep room for a
 	 * heading and one frame */
-	if (list->apps && hw &&
-	    rows_between(list, 0, hw - 1) + HEADING_ROWS + ROWS_PER_CONTROL <=
-		area)
+	if (list->apps && hw && rows_between(list, 0, hw) <= area)
 		fixed = hw;
 	for (size_t i = 0; i < fixed; i++) {
 		mg_control c;
@@ -326,7 +427,7 @@ static void draw_controls(ui_state *u, const page_list *list, size_t sel)
 			draw_control(
 			    &c,
 			    has_ext && !strcmp(c.name, "Speaker") ? &ext : NULL,
-			    top, i == sel);
+			    top, item_rows(list, i), i == sel);
 		top += item_rows(list, i);
 	}
 	row = top;
@@ -361,7 +462,10 @@ static void draw_controls(ui_state *u, const page_list *list, size_t sel)
 			continue;
 		draw_control(
 		    &c, has_ext && !strcmp(c.name, "Speaker") ? &ext : NULL,
-		    row, i == sel);
+		    row, need, i == sel);
+		if (has_select(list, i))
+			draw_output(u, i, list->indices[i], row + SELECT_ROW,
+				    i == sel);
 		row += need;
 		drawn++;
 	}
@@ -392,7 +496,8 @@ static void draw_signals(ui_state *u, double dt)
 }
 
 /* Where the daemon plays or records, at the right of the title of the page. */
-static void draw_destination(const ui_state *u)
+/* The keys are for the output of an application while one is selected. */
+static void draw_destination(const ui_state *u, bool keys)
 {
 	const mg_binding *key = &u->settings->bindings[MG_ACT_DEVICE];
 	char label[MG_OUTPUT_LABEL_MAX];
@@ -404,7 +509,7 @@ static void draw_destination(const ui_state *u)
 		     : mg_output_label(u->mixer, label, sizeof(label))))
 		return;
 	/* the keys that change it, when there are any */
-	if (key->count)
+	if (keys && key->count)
 		snprintf(text, sizeof(text), "[%s] %s", key->label, label);
 	else
 		snprintf(text, sizeof(text), "%s", label);
@@ -418,6 +523,7 @@ static void draw(ui_state *u, const page_list *list, double dt)
 	size_t sel = u->selected[u->page];
 
 	erase();
+	u->select_count = 0;
 	if (LINES < MIN_ROWS || COLS < MIN_COLS) {
 		mvprintw(0, 0, "Resize to 44x12; %s quits",
 			 u->settings->bindings[MG_ACT_QUIT].label);
@@ -428,10 +534,11 @@ static void draw(ui_state *u, const page_list *list, double dt)
 	mvaddstr(TITLE_ROW, 2,
 		 u->page ? "Input / capture volume"
 			 : "Output / playback volume");
-	draw_destination(u);
+	draw_destination(u, !list->count || !has_select(list, sel));
 	draw_signals(u, dt);
 	draw_controls(u, list, sel);
 	footer(u->card, u->demo, u->result != 0, u->notice);
+	draw_box(u, sel);
 	mg_help_draw(&u->help);
 }
 
@@ -454,6 +561,68 @@ static void note(ui_state *u, int rc)
 {
 	snprintf(u->notice, sizeof(u->notice), "%s",
 		 rc < 0 ? mg_error(rc) : "");
+}
+
+/* Opens the select box of the application of an item. */
+static void open_box(ui_state *u, const page_list *list, size_t item)
+{
+	output_box *box = &u->box;
+	size_t index = list->indices[item];
+	size_t chosen = 0;
+	size_t count = mg_app_outputs(u->mixer, index, box->outputs, &chosen);
+	mg_control c;
+
+	if (!count || mg_read(u->mixer, index, &c) < 0)
+		return;
+	for (size_t i = 0; i < count; i++)
+		box->labels[i] = box->outputs[i].label;
+	snprintf(box->app, sizeof(box->app), "%s", c.name);
+	box->field = ctui_field_select(NULL, box->labels, count, chosen);
+	make_select(u, &box->form, &box->field, box->title, true);
+	box->form.dropdown = true;
+	box->form.pending = chosen;
+	box->open = true;
+}
+
+/* The item of the application the box is for, or the count of items. */
+static size_t box_item(const ui_state *u, const page_list *list)
+{
+	for (size_t i = list->first_app; list->apps && i < list->count; i++) {
+		mg_control c;
+
+		if (mg_read(u->mixer, list->indices[i], &c) == 0 &&
+		    !strcmp(c.name, u->box.app))
+			return i;
+	}
+	return list->count;
+}
+
+/* After a key or a click: chooses the output, and follows the box closing. */
+static void box_event(ui_state *u, const page_list *list, ctui_form_event event)
+{
+	const output_box *box = &u->box;
+	size_t item = box_item(u, list);
+
+	if (event == CTUI_FORM_CHANGED && item < list->count)
+		note(u,
+		     mg_app_output_set(u->mixer, list->indices[item],
+				       box->outputs[box->field.choice].what));
+	u->box.open = box->form.dropdown;
+}
+
+/* Keeps the selection on the application of the open box, whatever comes and
+ * goes before it; the box closes when the application leaves. */
+static void follow_box(ui_state *u, const page_list *list)
+{
+	size_t item;
+
+	if (!u->box.open)
+		return;
+	item = box_item(u, list);
+	if (item < list->count)
+		u->selected[u->page] = item;
+	else
+		u->box.open = false;
 }
 
 /* Returns false when the user quits. */
@@ -488,6 +657,10 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 		clearok(stdscr, TRUE);
 		break;
 	case MG_ACT_DEVICE:
+		if (list->count && has_select(list, *sel)) {
+			open_box(u, list, *sel);
+			break;
+		}
 		note(u, u->page ? mg_input_next(u->mixer)
 				: mg_output_next(u->mixer));
 		break;
@@ -516,26 +689,60 @@ static bool handle_key(ui_state *u, const page_list *list, int key)
 	return true;
 }
 
-/* The mouse only serves the shortcuts dialog. */
-static void handle_mouse(ui_state *u)
+/* A click on the select box of an application opens it; when one is open, it
+ * chooses in it or closes it. */
+static void click(ui_state *u, const page_list *list, int y, int x)
+{
+	output_box *box = &u->box;
+
+	if (box->open) {
+		box_event(u, list,
+			  ctui_form_click(&box->form, box->area.width,
+					  box->area.height, y - box->area.y,
+					  x - box->area.x));
+		return;
+	}
+	for (size_t i = 0; i < u->select_count; i++) {
+		if (y != u->selects[i].row || x < 4 || x >= 4 + select_width())
+			continue;
+		u->selected[u->page] = u->selects[i].item;
+		open_box(u, list, u->selects[i].item);
+	}
+}
+
+/* The mouse serves the shortcuts dialog and the select boxes. */
+static void handle_mouse(ui_state *u, const page_list *list)
 {
 	MEVENT event;
 
 	/* one KEY_MOUSE can stand for several queued events */
-	while (getmouse(&event) == OK)
-		mg_help_mouse(&u->help, event.y, event.x, event.bstate, LINES,
-			      COLS);
+	while (getmouse(&event) == OK) {
+		if (u->help.open)
+			mg_help_mouse(&u->help, event.y, event.x, event.bstate,
+				      LINES, COLS);
+		else if (event.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED))
+			click(u, list, event.y, event.x);
+	}
 }
 
-/* Returns false when the user quits; the open dialog takes the keys. */
+/* Returns false when the user quits; the open dialog or box takes the keys. */
 static bool handle_input(ui_state *u, const page_list *list, int key)
 {
 	if (key == KEY_MOUSE) {
-		handle_mouse(u);
+		handle_mouse(u, list);
 		return true;
 	}
 	if (u->help.open) {
 		mg_help_key(&u->help, key, LINES, COLS);
+		return true;
+	}
+	if (u->box.open) {
+		ctui_form_event event = ctui_form_key(&u->box.form, key);
+
+		if (event == CTUI_FORM_NONE &&
+		    mg_config_action(u->settings, key) == MG_ACT_REDRAW)
+			clearok(stdscr, TRUE);
+		box_event(u, list, event);
 		return true;
 	}
 	return handle_key(u, list, key);
@@ -585,6 +792,7 @@ int mg_ui(mg_mixer *m, const char *card, bool demo,
 		collect(m, u.page, &list, u.notice, sizeof(u.notice));
 		if (list.count && u.selected[u.page] >= list.count)
 			u.selected[u.page] = list.count - 1;
+		follow_box(&u, &list);
 		ctui_style_begin(&settings->style);
 		draw(&u, &list, now - u.last_frame);
 		ctui_style_end();
